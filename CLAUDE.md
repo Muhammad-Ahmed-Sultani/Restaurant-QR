@@ -7,17 +7,26 @@ conflicts with it, stop and ask. Do not copy it here.
 - This is a PROTOTYPE. Stay inside the phase you were asked to build (SRS section 14).
   No extra features, no hardening, no new libraries without a stated reason.
 - Every business table needs `restaurant_id`. Nothing is hardcoded per restaurant
-  (no names, no currency). Settings come from `restaurants.settings`.
-- `SUPABASE_SERVICE_ROLE_KEY` is server-only. Only `src/lib/supabase/admin.ts` uses it,
-  and only from server code. Never import it into a client component.
+  (no names, no currency). Settings come from `restaurants.settings` via `parseSettings`.
+- `SUPABASE_SERVICE_ROLE_KEY` is server-only. In the app only `src/lib/supabase/admin.ts`
+  uses it; CLI scripts use `scripts/lib/admin-client.ts`. Never import either into a client component.
 - Customer routes validate `qr_token` and read prices from the database.
 - Env validation happens when a client is created, never on import, so the app builds
   without real keys.
+- Schema changes = a new file in `supabase/migrations/`, then `db:push`, `db:types`, `verify:rls`.
+  New tables need `restaurant_id`, RLS, policies and explicit GRANTs (nothing is auto-granted).
+- Staff auth: `src/proxy.ts` (Next 16 "proxy", not middleware) routes by role; pages use
+  `requireStaff()` from `src/lib/auth.ts`. Always `getUser()`, never `getSession()`.
+- Never print secrets. Never run `supabase db reset` or `supabase start` (no Docker).
 
 ## Commands (PowerShell 5.1: chain with `;`, not `&&`)
 - `npm run dev` : start dev server (http://localhost:3000)
 - `npm run lint` : ESLint
 - `npm run typecheck` : `tsc --noEmit`
 - `npm run build` : production build
+- `npm run db:push` : apply new migrations to the hosted project (Management API)
+- `npm run db:types` : regenerate `src/lib/database.types.ts`
+- `npm run seed` : demo restaurant, tables, menu, owner + counter users (idempotent)
+- `npm run verify:rls` : prove restaurant isolation with real sessions; must print all PASS
 
 Lint, typecheck and build must all pass before a session ends.
