@@ -36,7 +36,7 @@ export default async function AdminTablesPage() {
           description="Add your first table above, for example T1. Its QR code appears here straight away."
         />
       ) : (
-        <ul className="grid gap-4 md:grid-cols-2">
+        <ul className="grid gap-4 min-[1200px]:grid-cols-2">
           {tables.map((table) => {
             const url = customerUrl(table.qr_token);
             return (

@@ -62,7 +62,7 @@ export function ItemRow({
       <div className="flex flex-wrap items-center gap-1 sm:justify-end">
         <label
           htmlFor={switchId}
-          className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-3 text-sm hover:bg-muted"
+          className="flex min-h-11 basis-full cursor-pointer items-center gap-2 rounded-lg px-3 text-sm hover:bg-muted sm:basis-auto"
         >
           <Switch id={switchId} checked={!available} onCheckedChange={(checked) => toggleAvailable(!checked)} />
           Out of stock

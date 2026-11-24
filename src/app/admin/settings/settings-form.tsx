@@ -129,6 +129,7 @@ export function SettingsForm({ restaurantId, initial }: { restaurantId: string; 
               onUploaded={(url) => uploaded.current.push(url)}
               maxWidth={600}
               label="Logo image"
+              noun="logo"
               alt={`${name} logo`}
             />
             <FieldError message={errors["branding.logo_url"]} />

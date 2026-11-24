@@ -28,9 +28,21 @@ export function TableCard({
     try {
       await navigator.clipboard.writeText(url);
       toast.success("Link copied");
+      return;
     } catch {
-      toast.error("Could not copy. Select the link and copy it manually.");
+      // Clipboard API blocked (insecure page or embedded browser): try the old way.
     }
+    const field = document.createElement("textarea");
+    field.value = url;
+    field.setAttribute("readonly", "");
+    field.style.position = "fixed";
+    field.style.opacity = "0";
+    document.body.appendChild(field);
+    field.select();
+    const copied = document.execCommand("copy");
+    field.remove();
+    if (copied) toast.success("Link copied");
+    else toast.error("Could not copy. Select the link and copy it manually.");
   }
 
   return (

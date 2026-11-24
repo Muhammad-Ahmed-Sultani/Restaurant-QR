@@ -19,6 +19,7 @@ export function ImageField({
   maxWidth = 1200,
   label,
   alt,
+  noun = "photo",
   className,
 }: {
   restaurantId: string;
@@ -28,6 +29,7 @@ export function ImageField({
   maxWidth?: number;
   label: string;
   alt: string;
+  noun?: string;
   className?: string;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -82,7 +84,7 @@ export function ImageField({
             onClick={() => inputRef.current?.click()}
           >
             <ImagePlus aria-hidden />
-            {value ? "Replace photo" : "Upload photo"}
+            {value ? `Replace ${noun}` : `Upload ${noun}`}
           </Button>
           {value && (
             <Button

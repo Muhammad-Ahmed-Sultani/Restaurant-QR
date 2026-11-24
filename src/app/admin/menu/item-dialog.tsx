@@ -81,7 +81,7 @@ function ItemForm({
   const { pending, run } = useAction();
   const [name, setName] = useState(item?.name ?? "");
   const [description, setDescription] = useState(item?.description ?? "");
-  const [price, setPrice] = useState(item ? String(item.price) : "");
+  const [price, setPrice] = useState(item ? item.price.toFixed(2) : "");
   const [categoryId, setCategoryId] = useState(defaultCategoryId);
   const [imageUrl, setImageUrl] = useState<string | null>(item?.image_url ?? null);
   const [errors, setErrors] = useState<Record<string, string>>({});
