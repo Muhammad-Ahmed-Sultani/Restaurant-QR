@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
+import type { Database } from "@/lib/database.types";
 import { getPublicEnv } from "@/lib/env";
 
 // Server Supabase client for logged-in staff (anon key + session cookies).
@@ -8,7 +9,7 @@ export async function createClient() {
   const env = getPublicEnv();
   const cookieStore = await cookies();
 
-  return createServerClient(
+  return createServerClient<Database>(
     env.NEXT_PUBLIC_SUPABASE_URL,
     env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
     {
@@ -23,7 +24,7 @@ export async function createClient() {
             );
           } catch {
             // Called from a Server Component, where cookies are read-only.
-            // Safe to ignore once staff login (Phase 1) refreshes sessions.
+            // Safe to ignore: src/proxy.ts refreshes the session on staff routes.
           }
         },
       },

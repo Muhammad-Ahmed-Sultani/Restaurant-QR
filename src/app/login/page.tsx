@@ -1,8 +1,18 @@
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { LoginForm } from "./login-form";
+
 export default function StaffLoginPage() {
   return (
-    <main className="p-8">
-      <h1 className="text-2xl font-semibold">Staff login</h1>
-      <p className="mt-2 text-muted-foreground">Placeholder. Built in Phase 1.</p>
+    <main className="flex flex-1 items-center justify-center p-4">
+      <Card className="w-full max-w-sm">
+        <CardHeader>
+          <CardTitle className="text-xl">Staff login</CardTitle>
+          <CardDescription>Sign in with your staff email and password.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <LoginForm />
+        </CardContent>
+      </Card>
     </main>
   );
 }
