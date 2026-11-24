@@ -480,6 +480,10 @@ export type Database = {
     Functions: {
       current_restaurant_id: { Args: never; Returns: string }
       current_staff_role: { Args: never; Returns: string }
+      place_order: {
+        Args: { p_items: Json; p_note: string; p_table_id: string }
+        Returns: string
+      }
     }
     Enums: {
       [_ in never]: never

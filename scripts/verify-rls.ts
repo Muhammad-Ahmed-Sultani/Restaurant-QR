@@ -328,8 +328,52 @@ async function main() {
     record(blocked, `anon cannot read ${table}`, error?.code ?? `${(data ?? []).length} rows`);
   }
 
-  // --- 6. storage: owners write only to their own restaurant folder ------------------
-  console.log("\n6. Storage bucket menu-images");
+  // --- 6. place_order(): service role only ----------------------------------------
+  // Runs against the canary table and canary item, so any order or visit it
+  // creates (even by mistake) is removed with the canaries.
+  console.log("\n6. place_order() function");
+  cleanup.push(() => admin.from("visits").delete().eq("table_id", canary.tables!).neq("id", canary.visits!));
+  cleanup.push(() => admin.from("orders").delete().eq("table_id", canary.tables!).neq("id", canary.orders!));
+  const orderArgs = {
+    p_table_id: canary.tables,
+    p_note: "",
+    p_items: [{ menu_item_id: canary.menu_items, quantity: 2 }],
+  };
+  for (const [who, client] of [
+    ["anon", anon],
+    ["demo counter", counter.client],
+    ["demo owner", owner.client],
+    ["second owner", other.client],
+  ] as const) {
+    const { error } = await client.rpc("place_order", orderArgs);
+    record(error?.code === "42501", `${who} cannot call place_order`, error?.code ?? "called!");
+  }
+  {
+    const { data, error } = await admin.rpc("place_order", orderArgs);
+    const order = error
+      ? null
+      : ((await admin.from("orders").select("total, visit_id").eq("id", String(data)).maybeSingle()).data as Row | null);
+    record(
+      !error && Number(order?.total) === 2,
+      "service role can place an order (total from database price)",
+      error?.message ?? `total ${order?.total}`,
+    );
+    const foreign = await admin.rpc("place_order", {
+      ...orderArgs,
+      p_table_id: (must(
+        await admin.from("tables").select("id").eq("restaurant_id", otherId).limit(1).single(),
+        "Read second restaurant table",
+      ) as Row).id,
+    });
+    record(
+      foreign.error?.message === "items_unavailable",
+      "place_order rejects an item from another restaurant",
+      foreign.error?.message ?? "accepted!",
+    );
+  }
+
+  // --- 7. storage: owners write only to their own restaurant folder ------------------
+  console.log("\n7. Storage bucket menu-images");
   const file = () => new Blob(["rls test"], { type: "text/plain" });
   const demoPath = `${demoId}/rls-test-${run}.txt`;
   const otherPath = `${otherId}/rls-test-${run}.txt`;
