@@ -128,3 +128,39 @@
     @apply font-sans;
   }
 }
+/* Customer app (/t/[token]). Neutral base so any restaurant brand colour sits
+   well on it. --brand and --brand-fg are set per restaurant on the root element. */
+.diner {
+  --diner-page: #f4f4f1;
+  --diner-card: #ffffff;
+  --diner-ink: #1a1a18;
+  --diner-muted: #6b6a64;
+  --diner-rule: #e4e2dc;
+}
+
+/* Derived on the element that sets --brand (custom properties resolve where declared). */
+.diner-brand {
+  --brand-soft: color-mix(in oklab, var(--brand) 10%, white);
+  --brand-line: color-mix(in oklab, var(--brand) 28%, white);
+}
+
+/* Scalloped top edge of an order ticket. */
+.ticket-edge {
+  height: 8px;
+  background-color: var(--diner-card);
+  background-image: radial-gradient(circle at 6px 0, var(--diner-page) 4px, transparent 4.5px);
+  background-size: 12px 8px;
+  background-repeat: repeat-x;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.font-display {
+  font-family: var(--font-diner-display), var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  font-optical-sizing: auto;
+}
