@@ -47,6 +47,26 @@ All scripts load `.env.local` themselves. `db:push` and `db:types` use the Supab
 
 The password is `DEMO_STAFF_PASSWORD` in `.env.local`. If it is missing, the seed generates one and appends it there.
 
+## Admin panel (owner only)
+
+Log in as `owner@demo.test` and open `/admin`. The sidebar (a menu button on phones) links to:
+
+| Page | What you can do |
+|---|---|
+| Dashboard | Counts of categories, items and tables; quick links |
+| Menu `/admin/menu` | Add, rename, hide, reorder and delete categories; add, edit, reorder and delete items; photo upload; **Out of stock** switch (saves instantly) |
+| Tables `/admin/tables` | Add a table by label, see its QR and customer link (Copy button), activate or deactivate, regenerate the QR token, delete |
+| Print QR `/admin/tables/print` | A4 sheet, 2 x 3 cards per page, one per **active** table. Click Print; choose A4 and turn off headers and footers |
+| Settings `/admin/settings` | Name, logo, colour, currency symbol, every feature switch, wait-time presets, grace minutes, payment note |
+
+Notes:
+
+- All admin reads and writes use the logged-in staff client and server actions with zod validation, so RLS stays in force. The service-role key is not used under `/admin`.
+- A category with items, or a table with visit history, cannot be deleted. Hide or deactivate it instead.
+- Regenerating a table's token invalidates the printed QR code. Reprint that card.
+- Photos and the logo are shrunk in the browser to at most 1200 px wide (600 px for the logo) and stored in `menu-images/{restaurant_id}/`. JPG, PNG or WebP, up to 5 MB.
+- The brand colour, name and logo come from the restaurant row and also style the admin panel.
+
 ## Database and security
 
 - Migrations live in `supabase/migrations/` (schema, security, realtime and storage). Never edit an applied migration; add a new file.
@@ -77,7 +97,8 @@ src/app/page.tsx            Developer index linking to every route
 src/app/t/[token]/          Customer app
 src/app/login/              Staff login
 src/app/counter/            Counter dashboard
-src/app/admin/              Admin panel (menu, tables, tables/print, settings)
+src/app/admin/              Admin panel (menu, tables, tables/print, settings) + server actions
+src/components/admin/       Admin shell, QR code, image field, confirm dialog
 src/app/api/health/         Health check route
 src/components/ui/          shadcn/ui components
 src/proxy.ts                Session refresh + role-based routing for /login, /counter, /admin
