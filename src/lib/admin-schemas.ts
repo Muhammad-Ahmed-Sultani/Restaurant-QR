@@ -1,0 +1,94 @@
+import { z } from "zod";
+import { HEX_COLOR } from "@/lib/color";
+import { settingsSchema } from "@/lib/settings";
+
+// Validation shared by the admin server actions. Messages are written for owners.
+
+const id = z.uuid("Something went wrong. Please refresh the page.");
+
+export const categoryNameSchema = z
+  .string()
+  .trim()
+  .min(1, "Enter a category name.")
+  .max(60, "Keep the name under 60 characters.");
+
+export const createCategorySchema = z.object({ name: categoryNameSchema });
+export const renameCategorySchema = z.object({ id, name: categoryNameSchema });
+export const categoryActiveSchema = z.object({ id, is_active: z.boolean() });
+export const moveSchema = z.object({ id, direction: z.enum(["up", "down"]) });
+export const idSchema = z.object({ id });
+
+export const menuItemSchema = z.object({
+  id: id.optional(),
+  category_id: z.uuid("Choose a category."),
+  name: z.string().trim().min(1, "Enter an item name.").max(100, "Keep the name under 100 characters."),
+  description: z
+    .string()
+    .trim()
+    .max(500, "Keep the description under 500 characters.")
+    .transform((value) => (value === "" ? null : value)),
+  price: z
+    .string()
+    .trim()
+    .regex(/^\d{1,8}(\.\d{1,2})?$/, "Enter a price like 12 or 12.50.")
+    .transform(Number),
+  image_url: z.string().max(1000).nullable(),
+});
+export type MenuItemInput = z.input<typeof menuItemSchema>;
+
+export const itemAvailableSchema = z.object({ id, is_available: z.boolean() });
+
+export const tableLabelSchema = z
+  .string()
+  .trim()
+  .min(1, "Enter a table label, for example T7.")
+  .max(20, "Keep the label under 20 characters.");
+export const createTableSchema = z.object({ label: tableLabelSchema });
+export const tableActiveSchema = z.object({ id, is_active: z.boolean() });
+
+// Settings form: the shared switch schema plus the stricter limits owners get.
+const presetNumber = z
+  .number({ error: "Wait times must be whole numbers." })
+  .int("Wait times must be whole numbers.")
+  .min(1, "Wait times must be between 1 and 240 minutes.")
+  .max(240, "Wait times must be between 1 and 240 minutes.");
+
+export const settingsFormSchema = settingsSchema.extend({
+  wait_time_presets: z
+    .array(presetNumber)
+    .min(1, "Add at least one wait time.")
+    .refine((values) => new Set(values).size === values.length, "Each wait time can only appear once."),
+  overdue_grace_minutes: z
+    .number({ error: "Enter a whole number of minutes." })
+    .int("Enter a whole number of minutes.")
+    .min(0, "Enter a number between 0 and 120.")
+    .max(120, "Enter a number between 0 and 120."),
+  payment_note: z.string().trim().max(120, "Keep the payment note under 120 characters."),
+});
+
+export const saveSettingsSchema = z.object({
+  branding: z.object({
+    name: z.string().trim().min(1, "Enter the restaurant name.").max(80, "Keep the name under 80 characters."),
+    logo_url: z.string().max(1000).nullable(),
+    primary_color: z.string().regex(HEX_COLOR, "Use a colour like #1a73e8."),
+    currency_symbol: z
+      .string()
+      .trim()
+      .min(1, "Enter a currency symbol, for example $ or Rs.")
+      .max(6, "Keep the symbol to 6 characters or fewer."),
+  }),
+  settings: settingsFormSchema,
+});
+export type SaveSettingsInput = z.input<typeof saveSettingsSchema>;
+
+// First message per field. Keys are "name" for flat inputs and "branding.name" /
+// "settings.payment_note" for the settings form.
+export function collectFieldErrors(error: z.ZodError): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const issue of error.issues) {
+    const nested = issue.path[0] === "branding" || issue.path[0] === "settings";
+    const key = issue.path.slice(0, nested ? 2 : 1).join(".");
+    if (!(key in out)) out[key] = issue.message;
+  }
+  return out;
+}
