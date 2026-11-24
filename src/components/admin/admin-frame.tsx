@@ -51,7 +51,7 @@ export async function AdminFrame({ children }: { children: ReactNode }) {
   );
 
   return (
-    <div style={brandStyle} className="min-h-screen bg-muted/30">
+    <div style={brandStyle} className="min-h-screen bg-muted/30 print:bg-white">
       <aside className="fixed inset-y-0 left-0 hidden w-64 flex-col gap-6 border-r bg-background p-4 lg:flex print:hidden">
         <div className="px-1 pt-1">{brand}</div>
         <AdminNav />
