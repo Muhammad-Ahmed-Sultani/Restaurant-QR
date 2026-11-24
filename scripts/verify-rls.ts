@@ -1,0 +1,377 @@
+// Proves restaurant isolation with real user sessions (not the service role).
+//   npm run verify:rls     (run npm run seed first)
+//
+// Creates a temporary second restaurant + owner, plus temporary "canary" rows in
+// the demo restaurant. Every update/delete attempt targets only those canaries
+// (or rows that have no client grant at all), so a broken policy cannot damage
+// real demo data. Everything created here is removed at the end.
+import { randomBytes } from "node:crypto";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { generateQrToken } from "@/lib/tokens";
+import { requireEnv } from "./lib/env";
+
+const TABLES = [
+  "restaurants",
+  "staff",
+  "tables",
+  "categories",
+  "menu_items",
+  "visits",
+  "orders",
+  "order_items",
+  "messages",
+  "service_requests",
+] as const;
+type TableName = (typeof TABLES)[number];
+type Row = Record<string, unknown>;
+
+const url = requireEnv("NEXT_PUBLIC_SUPABASE_URL");
+const anonKey = requireEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY");
+const serviceKey = requireEnv("SUPABASE_SERVICE_ROLE_KEY");
+const demoPassword = requireEnv("DEMO_STAFF_PASSWORD");
+
+const clientOptions = { auth: { autoRefreshToken: false, persistSession: false } };
+// Untyped on purpose: the checks loop over table names generically.
+const newClient = (key: string): SupabaseClient => createClient(url, key, clientOptions);
+const admin = newClient(serviceKey);
+
+const run = randomBytes(4).toString("hex");
+const SENTINEL = "2000-01-01T00:00:00+00:00";
+const BUCKET = "menu-images";
+
+// --- result log ---------------------------------------------------------------
+let failures = 0;
+function record(pass: boolean, name: string, detail = "") {
+  if (!pass) failures++;
+  console.log(`${pass ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
+}
+
+function must<T>(result: { data: T; error: { message: string } | null }, what: string): T {
+  if (result.error) throw new Error(`${what}: ${result.error.message}`);
+  return result.data;
+}
+
+const tenantColumn = (table: TableName) => (table === "restaurants" ? "id" : "restaurant_id");
+const keyColumn = (table: TableName) => (table === "staff" ? "user_id" : "id");
+
+// --- cleanup bookkeeping ------------------------------------------------------
+const cleanup: (() => PromiseLike<unknown>)[] = [];
+
+async function signIn(email: string, password: string) {
+  const client = newClient(anonKey);
+  const { data, error } = await client.auth.signInWithPassword({ email, password });
+  if (error || !data.user) throw new Error(`Sign-in failed for ${email}: ${error?.message}`);
+  // Local scope: revoke only this script's session, not the user's other logins.
+  cleanup.push(() => client.auth.signOut({ scope: "local" }));
+  return { client, userId: data.user.id };
+}
+
+async function main() {
+  // --- demo restaurant and its users (from npm run seed) ------------------------
+  const demo = must(
+    await admin.from("restaurants").select("id").eq("slug", "demo").maybeSingle(),
+    "Read demo restaurant",
+  ) as Row | null;
+  if (!demo) throw new Error('Demo restaurant not found. Run "npm run seed" first.');
+  const demoId = String(demo.id);
+
+  // --- canary rows in the demo restaurant (created here, deleted at the end) ----
+  const insertAdmin = async (table: TableName, values: Row) => {
+    const row = must(await admin.from(table).insert(values).select().single(), `Create ${table}`) as Row;
+    return String(row.id);
+  };
+  const canary: Partial<Record<TableName, string>> = {};
+  canary.tables = await insertAdmin("tables", {
+    restaurant_id: demoId,
+    label: `RLS-${run}`,
+    qr_token: generateQrToken(),
+  });
+  cleanup.push(() => admin.from("tables").delete().eq("id", canary.tables!));
+  canary.categories = await insertAdmin("categories", { restaurant_id: demoId, name: `RLS ${run}` });
+  cleanup.push(() => admin.from("categories").delete().eq("id", canary.categories!));
+  canary.menu_items = await insertAdmin("menu_items", {
+    restaurant_id: demoId,
+    category_id: canary.categories,
+    name: `RLS ${run}`,
+    price: 1,
+  });
+  cleanup.push(() => admin.from("menu_items").delete().eq("id", canary.menu_items!));
+  canary.visits = await insertAdmin("visits", {
+    restaurant_id: demoId,
+    table_id: canary.tables,
+    status: "closed",
+    closed_at: new Date().toISOString(),
+  });
+  cleanup.push(() => admin.from("visits").delete().eq("id", canary.visits!));
+  canary.orders = await insertAdmin("orders", {
+    restaurant_id: demoId,
+    visit_id: canary.visits,
+    table_id: canary.tables,
+    status: "served",
+    total: 1,
+  });
+  cleanup.push(() => admin.from("orders").delete().eq("id", canary.orders!));
+  canary.order_items = await insertAdmin("order_items", {
+    restaurant_id: demoId,
+    order_id: canary.orders,
+    menu_item_id: canary.menu_items,
+    name_snapshot: `RLS ${run}`,
+    price_snapshot: 1,
+    quantity: 1,
+  });
+  canary.messages = await insertAdmin("messages", {
+    restaurant_id: demoId,
+    visit_id: canary.visits,
+    sender: "customer",
+    body: "RLS test",
+  });
+  cleanup.push(() => admin.from("messages").delete().eq("visit_id", canary.visits!));
+  canary.service_requests = await insertAdmin("service_requests", {
+    restaurant_id: demoId,
+    visit_id: canary.visits,
+    table_id: canary.tables,
+    type: "waiter",
+    status: "seen",
+  });
+  cleanup.push(() => admin.from("service_requests").delete().eq("visit_id", canary.visits!));
+  // Cleanup runs in reverse: requests, messages, order (+items), visit, item, category, table.
+
+  // --- second restaurant with its own owner ------------------------------------
+  const otherId = await insertAdmin("restaurants", {
+    name: `RLS Test ${run}`,
+    slug: `rls-test-${run}`,
+    currency_symbol: "X",
+  });
+  const otherEmail = `rls-owner-${run}@example.test`;
+  const otherPassword = randomBytes(18).toString("base64url");
+  const created = await admin.auth.admin.createUser({
+    email: otherEmail,
+    password: otherPassword,
+    email_confirm: true,
+  });
+  if (created.error || !created.data.user) throw new Error(`Create test owner: ${created.error?.message}`);
+  const otherUserId = created.data.user.id;
+  // Deleting the restaurant cascades to its staff and tables; then the auth user.
+  cleanup.unshift(() => admin.auth.admin.deleteUser(otherUserId));
+  cleanup.unshift(() => admin.from("restaurants").delete().eq("id", otherId));
+  must(
+    await admin.from("staff").insert({
+      user_id: otherUserId,
+      restaurant_id: otherId,
+      role: "owner",
+      display_name: "RLS Test Owner",
+    }),
+    "Create test owner staff row",
+  );
+  await insertAdmin("tables", { restaurant_id: otherId, label: "T1", qr_token: generateQrToken() });
+
+  const other = await signIn(otherEmail, otherPassword);
+  const counter = await signIn("counter@demo.test", demoPassword);
+  const owner = await signIn("owner@demo.test", demoPassword);
+  const anon = newClient(anonKey);
+
+  const rowKey = (table: TableName): [string, string] => {
+    if (table === "restaurants") return ["id", demoId];
+    if (table === "staff") return ["user_id", counter.userId];
+    return ["id", canary[table]!];
+  };
+
+  // --- helpers that look through the service role to confirm nothing changed ---
+  async function adminRow(table: TableName) {
+    const [col, val] = rowKey(table);
+    return must(
+      await admin.from(table).select("created_at").eq(col, val).maybeSingle(),
+      `Read ${table}`,
+    ) as Row | null;
+  }
+
+  async function expectNoUpdate(client: SupabaseClient, who: string, table: TableName) {
+    const [col, val] = rowKey(table);
+    const before = await adminRow(table);
+    const { data, error } = await client
+      .from(table)
+      .update({ created_at: SENTINEL })
+      .eq(tenantColumn(table), demoId)
+      .eq(col, val)
+      .select("created_at");
+    const after = await adminRow(table);
+    const changed = after?.created_at !== before?.created_at;
+    if (changed) {
+      // Put the original value back so the demo data stays intact.
+      await admin.from(table).update({ created_at: before?.created_at }).eq(col, val);
+    }
+    const blocked = !changed && (error !== null || (data ?? []).length === 0);
+    record(blocked, `${who} cannot update demo ${table}`, error ? error.code ?? "" : "0 rows");
+  }
+
+  async function expectNoDelete(client: SupabaseClient, who: string, table: TableName) {
+    const [col, val] = rowKey(table);
+    const { data, error } = await client
+      .from(table)
+      .delete()
+      .eq(tenantColumn(table), demoId)
+      .eq(col, val)
+      .select(keyColumn(table));
+    const stillThere = (await adminRow(table)) !== null;
+    const blocked = stillThere && (error !== null || (data ?? []).length === 0);
+    record(blocked, `${who} cannot delete demo ${table}`, error ? error.code ?? "" : "0 rows");
+  }
+
+  async function expectInsertDenied(client: SupabaseClient, who: string, table: TableName, values: Row) {
+    const { data, error } = await client.from(table).insert(values).select(keyColumn(table));
+    if (!error && data) {
+      for (const row of data as Row[]) {
+        await admin.from(table).delete().eq(keyColumn(table), String(row[keyColumn(table)]));
+      }
+    }
+    record(error?.code === "42501", `${who} cannot insert ${table} for the demo restaurant`, error?.code ?? "inserted!");
+  }
+
+  async function countDemoRows(client: SupabaseClient, table: TableName) {
+    const { data, error } = await client.from(table).select("*").eq(tenantColumn(table), demoId);
+    return { rows: (data ?? []).length, error };
+  }
+
+  const demoInserts: Record<TableName, Row> = {
+    restaurants: { name: `RLS ${run}`, slug: `rls-x-${run}`, currency_symbol: "X" },
+    staff: { user_id: other.userId, restaurant_id: demoId, role: "owner", display_name: "x" },
+    tables: { restaurant_id: demoId, label: `X-${run}`, qr_token: generateQrToken() },
+    categories: { restaurant_id: demoId, name: `X ${run}` },
+    menu_items: { restaurant_id: demoId, category_id: canary.categories, name: `X ${run}`, price: 1 },
+    visits: { restaurant_id: demoId, table_id: canary.tables, status: "closed" },
+    orders: { restaurant_id: demoId, visit_id: canary.visits, table_id: canary.tables },
+    order_items: {
+      restaurant_id: demoId,
+      order_id: canary.orders,
+      name_snapshot: "x",
+      price_snapshot: 1,
+      quantity: 1,
+    },
+    messages: { restaurant_id: demoId, visit_id: canary.visits, sender: "staff", body: "x" },
+    service_requests: {
+      restaurant_id: demoId,
+      visit_id: canary.visits,
+      table_id: canary.tables,
+      type: "waiter",
+    },
+  };
+
+  // --- 1. controls: demo staff really can read their own data -------------------
+  console.log("\n1. Controls (demo staff can read their own restaurant)");
+  for (const table of TABLES) {
+    const { rows, error } = await countDemoRows(counter.client, table);
+    record(!error && rows > 0, `demo counter reads demo ${table}`, error?.code ?? `${rows} rows`);
+  }
+  {
+    const { rows } = await countDemoRows(owner.client, "staff");
+    record(rows >= 2, "demo owner reads all demo staff", `${rows} rows`);
+    const { data } = await other.client.from("restaurants").select("id");
+    const ids = (data ?? []).map((r: Row) => r.id);
+    record(ids.length === 1 && ids[0] === otherId, "second owner reads only their own restaurant");
+  }
+
+  // --- 2. second owner is isolated from the demo restaurant ---------------------
+  console.log("\n2. Second restaurant's owner vs demo restaurant");
+  for (const table of TABLES) {
+    const { rows, error } = await countDemoRows(other.client, table);
+    record(!error && rows === 0, `second owner sees 0 demo ${table}`, error?.code ?? `${rows} rows`);
+  }
+  for (const table of TABLES) await expectNoUpdate(other.client, "second owner", table);
+  for (const table of TABLES) await expectNoDelete(other.client, "second owner", table);
+  for (const table of TABLES) {
+    await expectInsertDenied(other.client, "second owner", table, demoInserts[table]);
+  }
+
+  // --- 3. demo counter cannot change menu, tables or settings --------------------
+  console.log("\n3. Demo counter vs owner-only data");
+  for (const table of ["menu_items", "categories", "tables"] as const) {
+    await expectInsertDenied(counter.client, "demo counter", table, demoInserts[table]);
+    await expectNoUpdate(counter.client, "demo counter", table);
+    await expectNoDelete(counter.client, "demo counter", table);
+  }
+  await expectNoUpdate(counter.client, "demo counter", "restaurants");
+
+  // --- 4. allowed writes still work (so the denials above are not blanket) ------
+  console.log("\n4. Allowed writes");
+  {
+    const item = await adminRow("menu_items");
+    const { data, error } = await owner.client
+      .from("menu_items")
+      .update({ created_at: item?.created_at })
+      .eq("id", canary.menu_items!)
+      .select("id");
+    record(!error && data?.length === 1, "demo owner can update demo menu_items", error?.code ?? "");
+
+    const { data: orders, error: orderError } = await counter.client
+      .from("orders")
+      .update({ status: "served" })
+      .eq("id", canary.orders!)
+      .select("id");
+    record(!orderError && orders?.length === 1, "demo counter can update demo orders", orderError?.code ?? "");
+
+    const { error: msgError } = await counter.client
+      .from("messages")
+      .insert({ restaurant_id: demoId, visit_id: canary.visits, sender: "staff", body: "Hello from the counter" });
+    record(!msgError, "demo counter can send a staff message", msgError?.code ?? "");
+
+    const { error: spoofError } = await counter.client
+      .from("messages")
+      .insert({ restaurant_id: demoId, visit_id: canary.visits, sender: "customer", body: "spoof" });
+    record(spoofError?.code === "42501", "demo counter cannot send as customer", spoofError?.code ?? "inserted!");
+  }
+
+  // --- 5. anon (customers never use it) reads nothing -----------------------------
+  console.log("\n5. Anon key");
+  for (const table of TABLES) {
+    const { data, error } = await anon.from(table).select("*").limit(1);
+    const blocked = error !== null || (data ?? []).length === 0;
+    record(blocked, `anon cannot read ${table}`, error?.code ?? `${(data ?? []).length} rows`);
+  }
+
+  // --- 6. storage: owners write only to their own restaurant folder ------------------
+  console.log("\n6. Storage bucket menu-images");
+  const file = () => new Blob(["rls test"], { type: "text/plain" });
+  const demoPath = `${demoId}/rls-test-${run}.txt`;
+  const otherPath = `${otherId}/rls-test-${run}.txt`;
+  cleanup.unshift(() => admin.storage.from(BUCKET).remove([demoPath, otherPath]));
+  const upload = (client: SupabaseClient, path: string) =>
+    client.storage.from(BUCKET).upload(path, file());
+
+  record((await upload(other.client, demoPath)).error !== null, "second owner cannot upload to demo folder");
+  record((await upload(counter.client, demoPath)).error !== null, "demo counter cannot upload images");
+  record((await upload(anon, demoPath)).error !== null, "anon cannot upload images");
+  const own = await upload(other.client, otherPath);
+  record(own.error === null, "second owner can upload to own folder", own.error?.message ?? "");
+  const publicUrl = admin.storage.from(BUCKET).getPublicUrl(otherPath).data.publicUrl;
+  const publicRead = own.error === null ? (await fetch(publicUrl)).status : 0;
+  record(publicRead === 200, "uploaded image is publicly readable", `HTTP ${publicRead}`);
+}
+
+async function runCleanup() {
+  let ok = true;
+  for (const step of cleanup.reverse()) {
+    try {
+      const result = (await step()) as { error?: { message: string } | null } | undefined;
+      if (result?.error) {
+        ok = false;
+        console.error(`Cleanup step failed: ${result.error.message}`);
+      }
+    } catch (error) {
+      ok = false;
+      console.error(`Cleanup step failed: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+  console.log(ok ? "\nCleanup done: all temporary rows, users and files removed." : "\nCleanup had errors (see above).");
+  return ok;
+}
+
+main()
+  .catch((error: unknown) => {
+    failures++;
+    console.error(`ERROR  ${error instanceof Error ? error.message : error}`);
+  })
+  .then(runCleanup)
+  .then((cleanOk) => {
+    console.log(failures === 0 ? "\nAll RLS checks passed." : `\n${failures} check(s) FAILED.`);
+    process.exit(failures === 0 && cleanOk ? 0 : 1);
+  });
