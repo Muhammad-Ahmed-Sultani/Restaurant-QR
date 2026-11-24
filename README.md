@@ -33,6 +33,7 @@ npm run verify:rls   # must end with "All RLS checks passed."
 | `npm run db:types` | Regenerates `src/lib/database.types.ts` from the hosted schema |
 | `npm run seed` | Creates the demo restaurant (idempotent, safe to run again) |
 | `npm run verify:rls` | Proves restaurant isolation with real user sessions, then cleans up |
+| `npm run test` | Unit tests (`node:test` through tsx) for the customer order-status logic |
 
 All scripts load `.env.local` themselves. `db:push` and `db:types` use the Supabase Management API with `SUPABASE_ACCESS_TOKEN`; applied migrations are recorded in `supabase_migrations.schema_migrations`, the same table the Supabase CLI uses.
 
@@ -67,6 +68,27 @@ Notes:
 - Photos and the logo are shrunk in the browser to at most 1200 px wide (600 px for the logo) and stored in `menu-images/{restaurant_id}/`. JPG, PNG or WebP, up to 5 MB.
 - The brand colour, name and logo come from the restaurant row and also style the admin panel.
 
+## Customer app (`/t/{token}`)
+
+What a diner sees after scanning a table's QR code. No login; the QR token is the only key.
+
+Try it:
+
+1. `npm run seed` and copy a customer URL it prints, for example `http://localhost:3000/t/...` for T1.
+2. Open it on a phone, or in a desktop browser with the device toolbar at about 390 px wide. (To test from a real phone, set `NEXT_PUBLIC_APP_URL` to your computer's LAN address and open that.)
+3. Add dishes, adjust quantities, open the cart, add a special request and tap **Place order**. The Orders tab shows "Order received ✅ Waiting for confirmation".
+4. Until the counter dashboard exists (Phase 4), change an order's `status`, `accepted_at` and `ready_at` in the Supabase table editor: the customer screen updates on its own within 5 seconds.
+
+How it works:
+
+- The page is rendered on the server (menu included), then the browser takes over. A skeleton shows while it loads.
+- All customer data goes through `/api/t/[token]/...` (`menu`, `orders`, `orders/[orderId]/cancel`). These routes use the service role, resolve the token to one table and restaurant, and scope every query to them. Responses are `Cache-Control: no-store`. An unknown or inactive token gives a generic 404.
+- Orders are written only by the database function `place_order()` (migration `20261125120000_place_order.sql`). It reads names and prices from `menu_items`, rejects the whole order if any item is unavailable or from another restaurant, creates the table's visit on the first order, and computes the total. The browser never sends prices.
+- The cart lives in `localStorage` under `cart:{token}`. On load it is checked against the current menu; anything no longer available is removed with a message.
+- Status text and countdown are derived on the phone from `accepted_at`, `ready_at` and server time (`src/lib/order-status.ts`, SRS 9.3). The Orders tab polls every 5 seconds, refetches when the page becomes visible again, and also refetches immediately on the Realtime broadcast `refresh` on channel `table:{token}`, which the server sends after an order or a cancel.
+- Switches: the special-request box only appears if `order_notes_enabled`; Cancel only appears on pending orders if `customer_can_cancel_order`. The API enforces both.
+- The brand colour, logo, name and currency symbol come from the restaurant row. Without a colour, a neutral green is used.
+
 ## Database and security
 
 - Migrations live in `supabase/migrations/` (schema, security, realtime and storage). Never edit an applied migration; add a new file.
@@ -94,7 +116,11 @@ Notes:
 SRS.md                      Requirements (source of truth)
 CLAUDE.md                   Instructions for AI coding sessions
 src/app/page.tsx            Developer index linking to every route
-src/app/t/[token]/          Customer app
+src/app/t/[token]/          Customer app page (server-rendered first view)
+src/app/api/t/[token]/      Customer API: menu, orders, cancel (service role, token-scoped)
+src/components/customer/    Customer UI: menu, cart sheet, order tickets, cart/orders hooks
+src/lib/customer/           Server data access for customer routes + shared response types
+src/lib/order-status.ts     Derived order status and countdown (+ order-status.test.ts)
 src/app/login/              Staff login
 src/app/counter/            Counter dashboard
 src/app/admin/              Admin panel (menu, tables, tables/print, settings) + server actions
