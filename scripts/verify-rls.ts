@@ -5,7 +5,7 @@
 // the demo restaurant. Every update/delete attempt targets only those canaries
 // (or rows that have no client grant at all), so a broken policy cannot damage
 // real demo data. Everything created here is removed at the end.
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { generateQrToken } from "@/lib/tokens";
 import { requireEnv } from "./lib/env";
@@ -96,11 +96,11 @@ async function main() {
     price: 1,
   });
   cleanup.push(() => admin.from("menu_items").delete().eq("id", canary.menu_items!));
+  // Created open (messages and requests can only be added to an open visit),
+  // closed right after its child rows exist.
   canary.visits = await insertAdmin("visits", {
     restaurant_id: demoId,
     table_id: canary.tables,
-    status: "closed",
-    closed_at: new Date().toISOString(),
   });
   cleanup.push(() => admin.from("visits").delete().eq("id", canary.visits!));
   canary.orders = await insertAdmin("orders", {
@@ -134,6 +134,13 @@ async function main() {
     status: "seen",
   });
   cleanup.push(() => admin.from("service_requests").delete().eq("visit_id", canary.visits!));
+  must(
+    await admin
+      .from("visits")
+      .update({ status: "closed", closed_at: new Date().toISOString() })
+      .eq("id", canary.visits),
+    "Close canary visit",
+  );
   // Cleanup runs in reverse: requests, messages, order (+items), visit, item, category, table.
 
   // --- second restaurant with its own owner ------------------------------------
@@ -308,17 +315,8 @@ async function main() {
       .eq("id", canary.orders!)
       .select("id");
     record(!orderError && orders?.length === 1, "demo counter can update demo orders", orderError?.code ?? "");
-
-    const { error: msgError } = await counter.client
-      .from("messages")
-      .insert({ restaurant_id: demoId, visit_id: canary.visits, sender: "staff", body: "Hello from the counter" });
-    record(!msgError, "demo counter can send a staff message", msgError?.code ?? "");
-
-    const { error: spoofError } = await counter.client
-      .from("messages")
-      .insert({ restaurant_id: demoId, visit_id: canary.visits, sender: "customer", body: "spoof" });
-    record(spoofError?.code === "42501", "demo counter cannot send as customer", spoofError?.code ?? "inserted!");
   }
+  // Staff messages need an open visit; they are checked in section 9.
 
   // --- 5. anon (customers never use it) reads nothing -----------------------------
   console.log("\n5. Anon key");
@@ -334,6 +332,15 @@ async function main() {
   console.log("\n6. place_order() function");
   cleanup.push(() => admin.from("visits").delete().eq("table_id", canary.tables!).neq("id", canary.visits!));
   cleanup.push(() => admin.from("orders").delete().eq("table_id", canary.tables!).neq("id", canary.orders!));
+  // Messages and requests in those visits (sections 7 and 9) go first.
+  cleanup.push(async () => {
+    const { data } = await admin.from("visits").select("id").eq("table_id", canary.tables!).neq("id", canary.visits!);
+    const ids = (data ?? []).map((v: Row) => String(v.id));
+    return ids.length ? admin.from("messages").delete().in("visit_id", ids) : null;
+  });
+  cleanup.push(() =>
+    admin.from("service_requests").delete().eq("table_id", canary.tables!).neq("visit_id", canary.visits!),
+  );
   const orderArgs = {
     p_table_id: canary.tables,
     p_note: "",
@@ -386,7 +393,7 @@ async function main() {
     const visitState = async () => {
       const visit = must(await admin.from("visits").select("status").eq("id", visitId).single(), "Read visit") as Row;
       const orders = must(
-        await admin.from("orders").select("status, cancelled_by").eq("visit_id", visitId),
+        await admin.from("orders").select("id, status, cancelled_by").eq("visit_id", visitId),
         "Read visit orders",
       ) as Row[];
       return { status: String(visit.status), orders };
@@ -396,34 +403,63 @@ async function main() {
       return s.status === "open" && s.orders.length > 0 && s.orders.every((o) => o.status === "pending");
     };
 
-    const anonClose = await anon.rpc("close_visit", { p_visit_id: visitId, p_cancel_open: true });
+    const openIds = (await visitState()).orders.map((o) => String((o as Row).id));
+    const close = (client: SupabaseClient, ids: string[]) =>
+      client.rpc("close_visit", { p_visit_id: visitId, p_cancel_order_ids: ids });
+
+    const anonClose = await close(anon, openIds);
     record(anonClose.error?.code === "42501" && (await untouched()), "anon cannot call close_visit", anonClose.error?.code ?? "called!");
 
-    const otherClose = await other.client.rpc("close_visit", { p_visit_id: visitId, p_cancel_open: true });
+    const otherClose = await close(other.client, openIds);
     record(
       otherClose.error?.message === "visit_not_found" && (await untouched()),
       "second owner cannot close a demo visit",
       otherClose.error?.message ?? "closed!",
     );
 
-    const refused = await counter.client.rpc("close_visit", { p_visit_id: visitId, p_cancel_open: false });
+    const refused = await close(counter.client, []);
+    let listed: Row[] = [];
+    try {
+      listed = JSON.parse(refused.error?.details ?? "[]") as Row[];
+    } catch {}
     record(
-      refused.error?.message === "open_orders" && (await untouched()),
-      "close_visit refuses while orders are unserved (no confirmation)",
+      refused.error?.message === "open_orders" &&
+        (await untouched()) &&
+        listed.length === openIds.length &&
+        listed.every((o) => openIds.includes(String(o.id)) && Number(o.total) === 2 && String(o.summary).includes("2×")),
+      "close_visit refuses while orders are unserved and lists them (no confirmation)",
       refused.error?.message ?? "closed!",
     );
 
-    const closed = await counter.client.rpc("close_visit", { p_visit_id: visitId, p_cancel_open: true });
-    const after = await visitState();
+    const wrong = await close(counter.client, [randomUUID()]);
     record(
-      !closed.error &&
-        after.status === "closed" &&
-        after.orders.every((o) => o.status === "cancelled" && o.cancelled_by === "staff"),
-      "demo counter can close a demo visit, cancelling unserved orders (confirmed)",
-      closed.error?.message ?? `visit ${after.status}`,
+      wrong.error?.message === "open_orders" && (await untouched()),
+      "close_visit refuses when the confirmed ids do not cover every unserved order",
+      wrong.error?.message ?? "closed!",
     );
 
-    const again = await counter.client.rpc("close_visit", { p_visit_id: visitId, p_cancel_open: true });
+    // An open waiter request in this visit: closing must mark it seen.
+    const request = await admin.rpc("customer_request_service", { p_table_id: canary.tables, p_type: "waiter" });
+    const requestId = String((request.data as Row | null)?.id);
+    const closed = await close(counter.client, openIds);
+    const after = await visitState();
+    const requestAfter = must(
+      await admin.from("service_requests").select("status, seen_at, visit_id").eq("id", requestId).single(),
+      "Read request",
+    ) as Row;
+    record(
+      !request.error &&
+        requestAfter.visit_id === visitId &&
+        !closed.error &&
+        after.status === "closed" &&
+        after.orders.every((o) => o.status === "cancelled" && o.cancelled_by === "staff") &&
+        requestAfter.status === "seen" &&
+        requestAfter.seen_at !== null,
+      "demo counter closes with the confirmed orders: they are cancelled, open requests marked seen",
+      closed.error?.message ?? request.error?.message ?? `visit ${after.status}, request ${requestAfter.status}`,
+    );
+
+    const again = await close(counter.client, openIds);
     record(again.error?.message === "visit_not_open", "closing an already closed visit is refused", again.error?.message ?? "closed twice!");
   }
 
@@ -444,6 +480,132 @@ async function main() {
   const publicUrl = admin.storage.from(BUCKET).getPublicUrl(otherPath).data.publicUrl;
   const publicRead = own.error === null ? (await fetch(publicUrl)).status : 0;
   record(publicRead === 200, "uploaded image is publicly readable", `HTTP ${publicRead}`);
+
+  // --- 9. chat and service requests (Phase 5) ---------------------------------------
+  // On the canary table. The section 6 cleanup removes the visits, messages and
+  // requests created here.
+  console.log("\n9. Chat and service requests");
+  {
+    const sendArgs = { p_table_id: canary.tables, p_body: "Hello from the table" };
+    const requestArgs = { p_table_id: canary.tables, p_type: "bill" };
+    for (const [who, client] of [
+      ["anon", anon],
+      ["demo counter", counter.client],
+      ["demo owner", owner.client],
+      ["second owner", other.client],
+    ] as const) {
+      const send = await client.rpc("customer_send_message", sendArgs);
+      record(send.error?.code === "42501", `${who} cannot call customer_send_message`, send.error?.code ?? "called!");
+      const req = await client.rpc("customer_request_service", requestArgs);
+      record(req.error?.code === "42501", `${who} cannot call customer_request_service`, req.error?.code ?? "called!");
+    }
+    for (const [who, client] of [
+      ["anon", anon],
+      ["demo counter", counter.client],
+      ["service role", admin],
+    ] as const) {
+      const lock = await client.rpc("lock_open_visit", { p_table_id: canary.tables, p_restaurant_id: demoId });
+      record(lock.error?.code === "42501", `${who} cannot call the internal lock_open_visit`, lock.error?.code ?? "called!");
+    }
+
+    // The canary table has no open visit now (section 7 closed it): a message creates one.
+    const sent = await admin.rpc("customer_send_message", { ...sendArgs, p_body: "  Hello from the table \n" });
+    const message = sent.data as Row | null;
+    const visitId = String(message?.visit_id);
+    const visit = must(await admin.from("visits").select("status").eq("id", visitId).maybeSingle(), "Read visit") as Row | null;
+    record(
+      !sent.error && message?.sender === "customer" && message?.body === "Hello from the table" && visit?.status === "open",
+      "service role: a customer message creates the visit lazily (body trimmed)",
+      sent.error?.message ?? `visit ${visit?.status}`,
+    );
+    const tooLong = await admin.rpc("customer_send_message", { ...sendArgs, p_body: "x".repeat(501) });
+    const blank = await admin.rpc("customer_send_message", { ...sendArgs, p_body: "   " });
+    record(
+      tooLong.error?.message === "invalid_body" && blank.error?.message === "invalid_body",
+      "customer messages must be 1 to 500 characters after trimming",
+    );
+
+    const first = await admin.rpc("customer_request_service", requestArgs);
+    const second = await admin.rpc("customer_request_service", requestArgs);
+    const openBills = must(
+      await admin.from("service_requests").select("id").eq("visit_id", visitId).eq("type", "bill").eq("status", "open"),
+      "Read requests",
+    ) as Row[];
+    const firstRow = (first.data ?? {}) as Row;
+    const secondRow = (second.data ?? {}) as Row;
+    record(
+      !first.error &&
+        !second.error &&
+        firstRow.created === true &&
+        secondRow.created === false &&
+        firstRow.id === secondRow.id &&
+        firstRow.visit_id === visitId &&
+        openBills.length === 1,
+      "a repeated request returns the open one instead of a duplicate",
+      first.error?.message ?? second.error?.message ?? `${openBills.length} open`,
+    );
+    const badType = await admin.rpc("customer_request_service", { ...requestArgs, p_type: "dessert" });
+    record(badType.error?.message === "invalid_type", "unknown request types are rejected", badType.error?.message ?? "accepted!");
+
+    const duplicate = await admin
+      .from("service_requests")
+      .insert({ restaurant_id: demoId, visit_id: visitId, table_id: canary.tables, type: "bill" });
+    record(duplicate.error?.code === "23505", "the database allows one open request per type and visit", duplicate.error?.code ?? "inserted!");
+
+    const reply = await counter.client
+      .from("messages")
+      .insert({ restaurant_id: demoId, visit_id: visitId, sender: "staff", body: "On our way" })
+      .select("id");
+    record(!reply.error && reply.data?.length === 1, "demo counter can reply in an open demo visit", reply.error?.code ?? "");
+    const spoof = await counter.client
+      .from("messages")
+      .insert({ restaurant_id: demoId, visit_id: visitId, sender: "customer", body: "spoof" });
+    record(spoof.error?.code === "42501", "demo counter cannot send as customer", spoof.error?.code ?? "inserted!");
+    const foreignReply = await other.client
+      .from("messages")
+      .insert({ restaurant_id: demoId, visit_id: visitId, sender: "staff", body: "x" });
+    record(foreignReply.error?.code === "42501", "second owner cannot reply in a demo visit", foreignReply.error?.code ?? "inserted!");
+    const directRequest = await counter.client
+      .from("service_requests")
+      .insert({ restaurant_id: demoId, visit_id: visitId, table_id: canary.tables, type: "waiter" });
+    record(directRequest.error?.code === "42501", "demo counter cannot create service requests", directRequest.error?.code ?? "inserted!");
+
+    const seen = await counter.client
+      .from("service_requests")
+      .update({ status: "seen", seen_at: new Date().toISOString() })
+      .eq("id", String(firstRow.id))
+      .eq("status", "open")
+      .select("id");
+    record(!seen.error && seen.data?.length === 1, "demo counter can mark a demo request seen", seen.error?.code ?? "");
+
+    // Close the visit; then nothing may be added to it any more.
+    const closed = await counter.client.rpc("close_visit", { p_visit_id: visitId, p_cancel_order_ids: [] });
+    record(!closed.error, "demo counter closes the chat-only visit (no orders)", closed.error?.message ?? "");
+    const lateReply = await counter.client
+      .from("messages")
+      .insert({ restaurant_id: demoId, visit_id: visitId, sender: "staff", body: "Too late" });
+    record(lateReply.error?.message === "visit_not_open", "a staff reply to a closed visit is refused", lateReply.error?.message ?? "inserted!");
+    const lateAdmin = await admin
+      .from("messages")
+      .insert({ restaurant_id: demoId, visit_id: visitId, sender: "customer", body: "Too late" });
+    const lateRequest = await admin
+      .from("service_requests")
+      .insert({ restaurant_id: demoId, visit_id: visitId, table_id: canary.tables, type: "waiter" });
+    record(
+      lateAdmin.error?.message === "visit_not_open" && lateRequest.error?.message === "visit_not_open",
+      "even the service role cannot add a message or request to a closed visit",
+      `${lateAdmin.error?.message ?? "inserted!"} / ${lateRequest.error?.message ?? "inserted!"}`,
+    );
+    const lateCustomer = await admin.rpc("customer_send_message", sendArgs);
+    const lateVisit = String((lateCustomer.data as Row | null)?.visit_id);
+    record(
+      !lateCustomer.error && lateVisit !== visitId,
+      "a customer message after the close goes into a new visit",
+      lateCustomer.error?.message ?? "",
+    );
+    const lateClose = await counter.client.rpc("close_visit", { p_visit_id: lateVisit, p_cancel_order_ids: [] });
+    record(!lateClose.error, "the new visit can be closed again", lateClose.error?.message ?? "");
+  }
 }
 
 async function runCleanup() {

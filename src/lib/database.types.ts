@@ -479,11 +479,23 @@ export type Database = {
     }
     Functions: {
       close_visit: {
-        Args: { p_cancel_open?: boolean; p_visit_id: string }
+        Args: { p_cancel_order_ids?: string[]; p_visit_id: string }
         Returns: Json
       }
       current_restaurant_id: { Args: never; Returns: string }
       current_staff_role: { Args: never; Returns: string }
+      customer_request_service: {
+        Args: { p_table_id: string; p_type: string }
+        Returns: Json
+      }
+      customer_send_message: {
+        Args: { p_body: string; p_table_id: string }
+        Returns: Json
+      }
+      lock_open_visit: {
+        Args: { p_restaurant_id: string; p_table_id: string }
+        Returns: string
+      }
       place_order: {
         Args: { p_items: Json; p_note: string; p_table_id: string }
         Returns: string
