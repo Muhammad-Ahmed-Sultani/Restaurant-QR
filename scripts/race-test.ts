@@ -1,16 +1,25 @@
-// Concurrency checks for the counter (Phase 4). Needs the dev server running
-// (customer orders and cancels go through the real customer API).
+// Concurrency checks for the counter (Phase 4) and chat / requests (Phase 5).
+// Needs the dev server running (customer orders, cancels, messages and
+// requests go through the real customer API).
 //   npm run dev        (in another terminal)
 //   npm run test:race
 //
 // Uses a temporary table in the demo restaurant, real counter and owner
 // sessions (RLS applies) and the same operations the counter server actions
-// run. Temporarily allows customer cancel; the original settings are restored
-// exactly. Every order, visit and the table itself are removed at the end.
+// run. Temporarily allows customer cancel and switches chat and requests on;
+// the original settings are restored exactly. Every order, message, request,
+// visit and the table itself are removed at the end.
 import { randomBytes } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/database.types";
-import { acceptOrder, bumpOrder, closeVisit, serveOrder } from "@/lib/counter/operations";
+import {
+  acceptOrder,
+  bumpOrder,
+  closeVisit,
+  loadFeatures,
+  sendStaffMessage,
+  serveOrder,
+} from "@/lib/counter/operations";
 import { generateQrToken } from "@/lib/tokens";
 import { createScriptAdminClient } from "./lib/admin-client";
 import { requireEnv } from "./lib/env";
@@ -50,10 +59,31 @@ async function sql(query: string) {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Runs `body` (statements ending in a pg_sleep) as one held-open transaction.
+// `ready` resolves once that transaction is actually sleeping, i.e. every lock
+// taken before the sleep is held. (A fixed delay is not enough: the
+// Management API sometimes needs more than a second to start the query.)
+function hold(body: string) {
+  const marker = `hold_${randomBytes(6).toString("hex")}`;
+  const done = sql(`/* ${marker} */ begin;\n${body}\ncommit;`);
+  const ready = (async () => {
+    for (let i = 0; i < 100; i++) {
+      const rows = await sql(
+        `select 1 from pg_stat_activity where query like '%${marker}%' and wait_event = 'PgSleep' and pid <> pg_backend_pid()`,
+      );
+      if (rows.length > 0) return;
+      await sleep(100);
+    }
+    throw new Error("the holding transaction never reached pg_sleep");
+  })();
+  return { done, ready };
+}
 // The customer side goes through HTTP and the Next.js route, so it reaches the
 // database later than a direct staff call. A random head start for the faster
 // side makes both orders of arrival (and true overlaps) happen.
 const jitter = (max: number) => sleep(Math.floor(Math.random() * max));
+const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 
 async function main() {
   const { data: demo } = await admin.from("restaurants").select("id, settings").eq("slug", "demo").single();
@@ -82,42 +112,87 @@ async function main() {
   const counter = await signIn("counter@demo.test");
   const owner = await signIn("owner@demo.test");
 
+  const tableVisitIds = async () =>
+    ((await admin.from("visits").select("id").eq("table_id", table.id)).data ?? []).map((v) => v.id);
+
   const cleanup = async () => {
     await admin.from("restaurants").update({ settings: originalSettings }).eq("id", demo.id);
     const { data: after } = await admin.from("restaurants").select("settings").eq("id", demo.id).single();
     const restored = JSON.stringify(after?.settings) === JSON.stringify(originalSettings);
+    const visitIds = await tableVisitIds();
+    if (visitIds.length) await admin.from("messages").delete().in("visit_id", visitIds);
+    await admin.from("service_requests").delete().eq("table_id", table.id);
     await admin.from("orders").delete().eq("table_id", table.id);
     await admin.from("visits").delete().eq("table_id", table.id);
     await admin.from("tables").delete().eq("id", table.id);
     const { count } = await admin.from("visits").select("id", { count: "exact", head: true }).eq("table_id", table.id);
+    const { count: tables } = await admin.from("tables").select("id", { count: "exact", head: true }).eq("id", table.id);
     await counter.auth.signOut({ scope: "local" });
     await owner.auth.signOut({ scope: "local" });
-    console.log(`\nCleanup: settings restored exactly: ${restored ? "yes" : "NO"}; test table, visits and orders removed: ${count === 0 ? "yes" : "NO"}.`);
-    if (!restored || count !== 0) failures++;
+    const clean = count === 0 && tables === 0;
+    console.log(
+      `\nCleanup: settings restored exactly: ${restored ? "yes" : "NO"}; test table, visits, orders, messages and requests removed: ${clean ? "yes" : "NO"}.`,
+    );
+    if (!restored || !clean) failures++;
   };
 
   try {
     await admin
       .from("restaurants")
-      .update({ settings: { ...(originalSettings as object), customer_can_cancel_order: true } })
+      .update({
+        settings: {
+          ...(originalSettings as object),
+          customer_can_cancel_order: true,
+          chat_enabled: true,
+          call_waiter_enabled: true,
+          request_bill_enabled: true,
+        },
+      })
       .eq("id", demo.id);
+    const features = await loadFeatures(counter, demo.id);
 
-    const placeOrder = async () => {
-      const res = await fetch(`${BASE}/api/t/${table.qr_token}/orders`, {
+    const post = (path: string, body?: unknown) =>
+      fetch(`${BASE}/api/t/${table.qr_token}${path}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ items: [{ menu_item_id: item.id, quantity: 1 }] }),
+        body: body === undefined ? undefined : JSON.stringify(body),
       });
+    const placeOrder = async () => {
+      const res = await post("/orders", { items: [{ menu_item_id: item.id, quantity: 1 }] });
       const body = (await res.json()) as { order?: { id: string } };
       if (res.status !== 201 || !body.order) throw new Error(`place order HTTP ${res.status}`);
       return body.order.id;
     };
-    const customerCancel = (orderId: string) =>
-      fetch(`${BASE}/api/t/${table.qr_token}/orders/${orderId}/cancel`, { method: "POST" }).then((r) => r.status);
+    const customerCancel = (orderId: string) => post(`/orders/${orderId}/cancel`).then((r) => r.status);
+    const sendMessage = async (text: string) => {
+      const res = await post("/messages", { body: text });
+      const body = (await res.json()) as { message?: { id: string } };
+      if (res.status !== 201 || !body.message) throw new Error(`send message HTTP ${res.status}`);
+      return body.message.id;
+    };
+    const requestService = async (type: "waiter" | "bill") => {
+      const res = await post("/requests", { type });
+      const body = (await res.json()) as { request?: { id: string } };
+      if ((res.status !== 201 && res.status !== 200) || !body.request) throw new Error(`request HTTP ${res.status}`);
+      return { id: body.request.id, status: res.status };
+    };
     const orderRow = async (id: string) =>
       (await admin.from("orders").select("status, cancelled_by, ready_at, visit_id").eq("id", id).single()).data!;
+    const messageVisit = async (id: string) =>
+      (await admin.from("messages").select("visit_id").eq("id", id).single()).data!.visit_id;
+    const requestRow = async (id: string) =>
+      (await admin.from("service_requests").select("status, visit_id").eq("id", id).single()).data!;
+    const visitStatus = async (id: string) => (await admin.from("visits").select("status").eq("id", id).single()).data!.status;
     const openVisit = async () =>
       (await admin.from("visits").select("id").eq("table_id", table.id).eq("status", "open").maybeSingle()).data?.id ?? null;
+    // Close whatever is open on the test table, confirming its unserved orders.
+    const closeOpenVisit = async () => {
+      const visitId = await openVisit();
+      if (!visitId) return;
+      const { data } = await admin.from("orders").select("id").eq("visit_id", visitId).in("status", ["pending", "accepted"]);
+      const result = await closeVisit(counter, visitId, (data ?? []).map((o) => o.id));
+      if (!result.ok) throw new Error(`could not clear the test table: ${result.error}`);
+    };
 
     // --- 1. Accept vs simultaneous customer cancel --------------------------------
     console.log(`\n1. Accept vs customer cancel at the same moment (${ROUNDS} rounds)`);
@@ -167,36 +242,53 @@ async function main() {
       await serveOrder(counter, id, new Date());
     }
 
-    // Clear the table for the visit tests.
-    const visitNow = await openVisit();
-    if (visitNow) await closeVisit(counter, visitNow, true);
+    await closeOpenVisit();
 
     // --- 3. place_order vs close_visit, random timing ---------------------------------
+    // Even rounds: nothing unserved, the screen confirms []. Odd rounds: order A
+    // is pending and the screen confirmed [A]. Either way the racing order B
+    // must never be cancelled: it lands in a new visit, or the close refuses.
     console.log(`\n3. place_order and close_visit at the same moment (${ROUNDS * 2} rounds)`);
     {
-      const tally = { newVisit: 0, refused: 0, cancelledByClose: 0, bad: 0 };
+      const tally = { newVisit: 0, refused: 0, bad: 0 };
       for (let i = 0; i < ROUNDS * 2; i++) {
-        const cancelOpen = i % 2 === 1;
-        // An open visit whose only order is served (so a plain close is allowed).
+        const withPending = i % 2 === 1;
         const first = await placeOrder();
         await acceptOrder(counter, first, 5, new Date());
         await serveOrder(counter, first, new Date());
         const visitId = (await orderRow(first)).visit_id;
+        const confirmed = withPending ? [await placeOrder()] : [];
 
-        const [newId, closed] = await Promise.all([
+        const [late, closed] = await Promise.all([
           placeOrder(),
-          jitter(600).then(() => closeVisit(counter, visitId, cancelOpen)),
+          jitter(600).then(() => closeVisit(counter, visitId, confirmed)),
         ]);
-        const row = await orderRow(newId);
-        const { data: visit } = await admin.from("visits").select("status").eq("id", visitId).single();
+        const row = await orderRow(late);
+        const status = await visitStatus(visitId);
+        const confirmedRows = await Promise.all(confirmed.map(orderRow));
 
-        if (closed.ok && row.visit_id !== visitId && row.status === "pending") tally.newVisit++;
-        else if (closed.ok && cancelOpen && row.visit_id === visitId && row.status === "cancelled") tally.cancelledByClose++;
-        else if (!closed.ok && closed.code === "open_orders" && visit?.status === "open" && row.visit_id === visitId) tally.refused++;
+        if (
+          closed.ok &&
+          status === "closed" &&
+          row.visit_id !== visitId &&
+          row.status === "pending" &&
+          confirmedRows.every((o) => o.status === "cancelled" && o.cancelled_by === "staff")
+        )
+          tally.newVisit++;
+        else if (
+          !closed.ok &&
+          closed.code === "open_orders" &&
+          status === "open" &&
+          row.visit_id === visitId &&
+          row.status === "pending" &&
+          confirmedRows.every((o) => o.status === "pending") &&
+          closed.open_orders?.some((o) => o.id === late)
+        )
+          tally.refused++;
         else tally.bad++;
 
-        const leftover = await openVisit();
-        if (leftover) await closeVisit(counter, leftover, true);
+        await closeOpenVisit();
+        await closeOpenVisit(); // after a refusal, the late order's new visit may also be open
       }
       const { data: stranded } = await admin
         .from("orders")
@@ -206,8 +298,8 @@ async function main() {
         .eq("visits.status", "closed");
       record(
         tally.bad === 0 && (stranded ?? []).length === 0,
-        "never a pending order in a closed visit",
-        `late order in new visit ${tally.newVisit}, close refused ${tally.refused}, cancelled by confirmed close ${tally.cancelledByClose}, inconsistent ${tally.bad}, stranded ${(stranded ?? []).length}`,
+        "a racing order is never cancelled and never left in a closed visit",
+        `late order in new visit ${tally.newVisit}, close refused and listed it ${tally.refused}, inconsistent ${tally.bad}, stranded ${(stranded ?? []).length}`,
       );
     }
 
@@ -215,46 +307,204 @@ async function main() {
     console.log("\n4. Forced overlap: a close holds the visit lock while an order arrives");
     {
       const first = await placeOrder();
-      await acceptOrder(counter, first, 5, new Date());
-      await serveOrder(counter, first, new Date());
       const visitId = (await orderRow(first)).visit_id;
       const started = Date.now();
-      const holder = sql(`begin;
+      // The staff member confirmed [first]. While the close holds the lock, B arrives.
+      const holder = hold(`
         select id from public.visits where id = '${visitId}' for update;
         select pg_sleep(3);
-        select public.close_visit('${visitId}', false);
-        commit;`);
-      await sleep(800);
+        select public.close_visit('${visitId}', array['${first}']::uuid[]);`);
+      await holder.ready;
       const t0 = Date.now();
-      const newId = await placeOrder();
+      const late = await placeOrder();
       const waited = Date.now() - t0;
-      await holder;
-      const row = await orderRow(newId);
-      const { data: visit } = await admin.from("visits").select("status").eq("id", visitId).single();
+      await holder.done;
+      const row = await orderRow(late);
+      const firstRow = await orderRow(first);
       record(
-        visit?.status === "closed" && row.visit_id !== visitId && row.status === "pending",
-        "order placed during a close waits, then goes into a NEW visit",
-        `waited ${(waited / 1000).toFixed(1)} s of the ${((Date.now() - started) / 1000).toFixed(1)} s hold; old visit ${visit?.status}`,
+        (await visitStatus(visitId)) === "closed" &&
+          firstRow.status === "cancelled" &&
+          row.visit_id !== visitId &&
+          row.status === "pending",
+        "order placed during a confirmed close waits, then goes into a NEW visit (only the confirmed order is cancelled)",
+        `waited ${secs(waited)} of the ${secs(Date.now() - started)} hold`,
       );
 
       console.log("\n   Reverse: an order transaction holds the visit while close runs");
-      const visit2 = (await orderRow(newId)).visit_id;
-      await acceptOrder(counter, newId, 5, new Date());
-      await serveOrder(counter, newId, new Date());
-      const holder2 = sql(`begin;
+      const visit2 = row.visit_id;
+      const holder2 = hold(`
         select public.place_order('${table.id}', 'race test', '[{"menu_item_id":"${item.id}","quantity":1}]'::jsonb);
-        select pg_sleep(3);
-        commit;`);
-      await sleep(800);
+        select pg_sleep(3);`);
+      await holder2.ready;
       const t1 = Date.now();
-      const refused = await closeVisit(counter, visit2, false);
+      // The screen saw only `late` and confirmed it; the held order is new.
+      const refused = await closeVisit(counter, visit2, [late]);
       const waited2 = Date.now() - t1;
-      await holder2;
-      const { data: v2 } = await admin.from("visits").select("status").eq("id", visit2).single();
+      await holder2.done;
+      const lateRow = await orderRow(late);
       record(
-        !refused.ok && refused.code === "open_orders" && v2?.status === "open",
-        "close waits for the in-flight order, sees it and refuses without confirmation",
-        `waited ${(waited2 / 1000).toFixed(1)} s; visit ${v2?.status}`,
+        !refused.ok &&
+          refused.code === "open_orders" &&
+          (refused.open_orders ?? []).length === 2 &&
+          lateRow.status === "pending" &&
+          (await visitStatus(visit2)) === "open",
+        "close waits for the in-flight order, refuses, lists both orders and cancels nothing",
+        `waited ${secs(waited2)}; listed ${(refused.ok ? [] : (refused.open_orders ?? [])).length} orders`,
+      );
+      await closeOpenVisit();
+    }
+
+    // --- 5. Many identical requests at once -----------------------------------------
+    console.log("\n5. Ten identical taps at once (Call Waiter, then Request Bill) on a table without a visit (6 rounds)");
+    {
+      let ok = 0;
+      for (let i = 0; i < 6; i++) {
+        const type = i % 2 === 0 ? "waiter" : "bill";
+        const results = await Promise.all(Array.from({ length: 10 }, () => requestService(type)));
+        const ids = new Set(results.map((r) => r.id));
+        const created = results.filter((r) => r.status === 201).length;
+        const visitIds = await tableVisitIds();
+        const { data: open } = await admin
+          .from("service_requests")
+          .select("id")
+          .eq("table_id", table.id)
+          .eq("type", type)
+          .eq("status", "open");
+        const { count: openVisits } = await admin
+          .from("visits")
+          .select("id", { count: "exact", head: true })
+          .eq("table_id", table.id)
+          .eq("status", "open");
+        if (ids.size === 1 && created === 1 && (open ?? []).length === 1 && openVisits === 1) ok++;
+        else console.log(`   round ${i + 1}: ${ids.size} ids, ${created} created, ${(open ?? []).length} open, ${openVisits} open visits of ${visitIds.length}`);
+        await closeOpenVisit();
+      }
+      record(ok === 6, "exactly one visit and one open request, every tap gets the same request", `${ok}/6 rounds`);
+    }
+
+    // --- 6. Message and request vs close_visit -----------------------------------------
+    console.log(`\n6. A customer message and a request sent at the same moment as Close table (${ROUNDS} rounds)`);
+    {
+      const tally = { before: 0, after: 0, bad: 0 };
+      for (let i = 0; i < ROUNDS; i++) {
+        const opener = await sendMessage("Hello");
+        const visitId = await messageVisit(opener);
+        const [messageId, request, closed] = await Promise.all([
+          sendMessage(`Race ${i}`),
+          requestService("waiter"),
+          jitter(600).then(() => closeVisit(counter, visitId, [])),
+        ]);
+        const msgVisit = await messageVisit(messageId);
+        const req = await requestRow(request.id);
+        const visitNow = await visitStatus(visitId);
+        // Either it got in before the close (then the close marked the request
+        // seen) or it waited and went into a new, open visit.
+        const messageOk = msgVisit === visitId || (await visitStatus(msgVisit)) === "open";
+        const requestOk =
+          (req.visit_id === visitId && req.status === "seen") ||
+          (req.visit_id !== visitId && req.status === "open" && (await visitStatus(req.visit_id)) === "open");
+        if (!closed.ok || visitNow !== "closed" || !messageOk || !requestOk) tally.bad++;
+        else if (msgVisit === visitId && req.visit_id === visitId) tally.before++;
+        else tally.after++;
+        await closeOpenVisit();
+      }
+      const { data: openInClosed } = await admin
+        .from("service_requests")
+        .select("id, visits!inner(status)")
+        .eq("table_id", table.id)
+        .eq("status", "open")
+        .eq("visits.status", "closed");
+      record(
+        tally.bad === 0 && (openInClosed ?? []).length === 0,
+        "each lands before the close (request then marked seen) or in a new open visit; no open request in a closed visit",
+        `before the close ${tally.before}, in a new visit (at least one of the two) ${tally.after}, inconsistent ${tally.bad}`,
+      );
+
+      // Forced overlap: the close holds the lock; message and request arrive.
+      const opener = await sendMessage("Hello");
+      const visitId = await messageVisit(opener);
+      const holder = hold(`
+        select id from public.visits where id = '${visitId}' for update;
+        select pg_sleep(3);
+        select public.close_visit('${visitId}', '{}'::uuid[]);`);
+      await holder.ready;
+      const t0 = Date.now();
+      const [messageId, request] = await Promise.all([sendMessage("During the close"), requestService("bill")]);
+      const waited = Date.now() - t0;
+      await holder.done;
+      const msgVisit = await messageVisit(messageId);
+      const req = await requestRow(request.id);
+      record(
+        (await visitStatus(visitId)) === "closed" &&
+          msgVisit !== visitId &&
+          req.visit_id === msgVisit &&
+          req.status === "open" &&
+          (await visitStatus(msgVisit)) === "open",
+        "message and request sent during a close wait, then go into a NEW visit",
+        `waited ${secs(waited)}`,
+      );
+      await closeOpenVisit();
+    }
+
+    // --- 7. Staff reply vs close_visit -------------------------------------------------
+    console.log(`\n7. A staff reply at the same moment as Close table (${ROUNDS} rounds)`);
+    {
+      const tally = { saved: 0, refused: 0, bad: 0 };
+      for (let i = 0; i < ROUNDS; i++) {
+        const opener = await sendMessage("Hello");
+        const visitId = await messageVisit(opener);
+        const body = `Reply ${i} ${randomBytes(3).toString("hex")}`;
+        const [replied, closed] = await Promise.all([
+          jitter(300).then(() => sendStaffMessage(counter, demo.id, visitId, body, features)),
+          jitter(300).then(() => closeVisit(owner, visitId, [])),
+        ]);
+        const { data: rows } = await admin.from("messages").select("visit_id").eq("body", body);
+        const saved = rows ?? [];
+        if (closed.ok && replied.ok && saved.length === 1 && saved[0].visit_id === visitId) tally.saved++;
+        else if (closed.ok && !replied.ok && replied.code === "conflict" && saved.length === 0) tally.refused++;
+        else tally.bad++;
+        await closeOpenVisit();
+      }
+      record(
+        tally.bad === 0,
+        "a reply is either saved before the close or refused (never lost silently, never after)",
+        `saved before ${tally.saved}, refused ${tally.refused}, inconsistent ${tally.bad}`,
+      );
+
+      // Forced overlap both ways.
+      const opener = await sendMessage("Hello");
+      const visitId = await messageVisit(opener);
+      const holder = hold(`
+        select id from public.visits where id = '${visitId}' for update;
+        select pg_sleep(3);
+        select public.close_visit('${visitId}', '{}'::uuid[]);`);
+      await holder.ready;
+      const t0 = Date.now();
+      const refused = await sendStaffMessage(counter, demo.id, visitId, "During the close", features);
+      const waited = Date.now() - t0;
+      await holder.done;
+      record(
+        !refused.ok && refused.code === "conflict" && (await visitStatus(visitId)) === "closed",
+        "a reply sent while a close holds the visit waits, then is refused",
+        `waited ${secs(waited)}${refused.ok ? "" : `: ${refused.error}`}`,
+      );
+
+      const opener2 = await sendMessage("Hello again");
+      const visit2 = await messageVisit(opener2);
+      const holder2 = hold(`
+        insert into public.messages (restaurant_id, visit_id, sender, body)
+          values ('${demo.id}', '${visit2}', 'staff', 'Held reply');
+        select pg_sleep(3);`);
+      await holder2.ready;
+      const t1 = Date.now();
+      const closed = await closeVisit(counter, visit2, []);
+      const waited2 = Date.now() - t1;
+      await holder2.done;
+      const { data: held } = await admin.from("messages").select("visit_id").eq("body", "Held reply").eq("visit_id", visit2);
+      record(
+        closed.ok && (held ?? []).length === 1 && (await visitStatus(visit2)) === "closed",
+        "a close that starts during a reply waits for it: the reply is saved before the close",
+        `waited ${secs(waited2)}`,
       );
     }
   } finally {
