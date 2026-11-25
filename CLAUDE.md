@@ -17,6 +17,8 @@ conflicts with it, stop and ask. Do not copy it here.
   New tables need `restaurant_id`, RLS, policies and explicit GRANTs (nothing is auto-granted).
 - Staff auth: `src/proxy.ts` (Next 16 "proxy", not middleware) routes by role; pages use
   `requireStaff()` from `src/lib/auth.ts`. Always `getUser()`, never `getSession()`.
+- Order status changes are conditional UPDATEs on the expected status (`src/lib/counter/operations.ts`);
+  closing a visit goes through `close_visit()`. Never write unconditional status updates.
 - Never print secrets. Never run `supabase db reset` or `supabase start` (no Docker).
 
 ## Commands (PowerShell 5.1: chain with `;`, not `&&`)
@@ -28,5 +30,6 @@ conflicts with it, stop and ask. Do not copy it here.
 - `npm run db:types` : regenerate `src/lib/database.types.ts`
 - `npm run seed` : demo restaurant, tables, menu, owner + counter users (idempotent)
 - `npm run verify:rls` : prove restaurant isolation with real sessions; must print all PASS
+- `npm run test` : unit tests (`src/lib/*.test.ts`); `npm run test:race` : concurrency checks (dev server running)
 
 Lint, typecheck and build must all pass before a session ends.

@@ -33,7 +33,8 @@ npm run verify:rls   # must end with "All RLS checks passed."
 | `npm run db:types` | Regenerates `src/lib/database.types.ts` from the hosted schema |
 | `npm run seed` | Creates the demo restaurant (idempotent, safe to run again) |
 | `npm run verify:rls` | Proves restaurant isolation with real user sessions, then cleans up |
-| `npm run test` | Unit tests (`node:test` through tsx) for the customer order-status logic |
+| `npm run test` | Unit tests (`node:test` through tsx): customer order status and counter board logic |
+| `npm run test:race` | Concurrency checks against the real database (needs `npm run dev` running): accept vs customer cancel, double +5 min, order vs Close table. Cleans up after itself |
 
 All scripts load `.env.local` themselves. `db:push` and `db:types` use the Supabase Management API with `SUPABASE_ACCESS_TOKEN`; applied migrations are recorded in `supabase_migrations.schema_migrations`, the same table the Supabase CLI uses.
 
@@ -77,7 +78,7 @@ Try it:
 1. `npm run seed` and copy a customer URL it prints, for example `http://localhost:3000/t/...` for T1.
 2. Open it on a phone, or in a desktop browser with the device toolbar at about 390 px wide. (To test from a real phone, set `NEXT_PUBLIC_APP_URL` to your computer's LAN address and open that.)
 3. Add dishes, adjust quantities, open the cart, add a special request and tap **Place order**. The Orders tab shows "Order received ✅ Waiting for confirmation".
-4. Until the counter dashboard exists (Phase 4), change an order's `status`, `accepted_at` and `ready_at` in the Supabase table editor: the customer screen updates on its own within 5 seconds.
+4. Open `/counter` in another window (see below), accept the order and watch the customer screen update on its own.
 
 How it works:
 
@@ -88,6 +89,34 @@ How it works:
 - Status text and countdown are derived on the phone from `accepted_at`, `ready_at` and server time (`src/lib/order-status.ts`, SRS 9.3). The Orders tab polls every 5 seconds, refetches when the page becomes visible again, and also refetches immediately on the Realtime broadcast `refresh` on channel `table:{token}`, which the server sends after an order or a cancel.
 - Switches: the special-request box only appears if `order_notes_enabled`; Cancel only appears on pending orders if `customer_can_cancel_order`. The API enforces both.
 - The brand colour, logo, name and currency symbol come from the restaurant row. Without a colour, a neutral green is used.
+
+## Counter dashboard (`/counter`)
+
+For the person at the counter laptop (role `counter` or `owner`). Built for 1280 px and wider; on a tablet the three areas become tabs.
+
+Try the full order flow:
+
+1. `npm run dev`, log in as `counter@demo.test` and open `/counter`. Tap **Start shift**: it turns on the new-order sound and asks the browser to keep the screen awake.
+2. In a second window (or on a phone), open a customer URL from `npm run seed` and place an order. It appears under **New orders** within a few seconds with one chime.
+3. **Accept**, then tap a preset (15 / 20 / 30 / 45 by default, from Settings) or type other minutes. The customer screen switches to "being prepared" with a countdown.
+4. In **In progress**: **+5 min** adds five minutes; **Served** finishes the order. A ticket turns red and moves to the top once its ready time has passed.
+5. Under **Open tables**, **Close table** after payment. If an order is not served yet, a dialog lists it and cancels it only after you confirm. The customer page then starts fresh.
+
+What is on screen:
+
+- Header: restaurant logo and name, connection state (Live / Reconnecting / Offline), sound on/off (remembered per browser), signed-in user, Admin link for owners, log out.
+- New orders: table label, items and quantities, the special request highlighted, total and time since placed. **Reject** asks for confirmation.
+- In progress: countdown from server time, ready time, **+5 min**, **Served**, **Cancel** (asks first).
+- Open tables: one card per open visit with number of orders, running total (cancelled and rejected orders excluded), the served orders and **Close table**.
+- A small notice appears when a customer cancels a pending order (only possible if the restaurant allows it).
+
+How it works:
+
+- The page is rendered on the server with the staff session, then kept live in the browser: Supabase Realtime `postgres_changes` on `orders` and `visits` filtered by `restaurant_id` (RLS applies to the staff session) triggers a refetch of `GET /api/counter/state`; it also polls every 10 seconds, refetches when the browser comes back online or the tab becomes visible, and resubscribes by itself after a disconnect. If the session expires, the page goes to `/login`.
+- Actions are server actions (`src/app/counter/actions.ts`): counter or owner only, zod-validated, run with the staff client so RLS applies. Every status change is a single UPDATE that only matches the expected current status, so two screens (or a customer cancelling) can never overwrite each other; the loser sees a short message and the screen refreshes. **+5 min** also matches the ready time the screen showed, so a double tap adds five minutes once.
+- Close table calls the database function `close_visit()` (migration `20261125130000_close_visit.sql`), which locks the visit and runs in one transaction. `place_order()` locks the open visit too, so an order arriving during a close goes into a new visit instead of a closed one.
+- After every action the table's phones get the "refresh" broadcast, so the customer screen changes immediately.
+- Sound: `public/sounds/new-order.wav`, generated by `npx tsx scripts/generate-chime.ts`. It plays once per genuinely new pending order; orders already there when the page loads, refetches and reconnects never ring again.
 
 ## Database and security
 
@@ -122,7 +151,11 @@ src/components/customer/    Customer UI: menu, cart sheet, order tickets, cart/o
 src/lib/customer/           Server data access for customer routes + shared response types
 src/lib/order-status.ts     Derived order status and countdown (+ order-status.test.ts)
 src/app/login/              Staff login
-src/app/counter/            Counter dashboard
+src/app/counter/            Counter dashboard page + server actions
+src/app/api/counter/state/  Counter state route (staff session, polled)
+src/components/counter/     Counter UI: tickets, table cards, header, live-data and shift hooks
+src/lib/counter/            Counter operations (conditional updates, close_visit) + shared types
+src/lib/counter-board.ts    Sorting, overdue, countdown, totals, new-order detection (+ tests)
 src/app/admin/              Admin panel (menu, tables, tables/print, settings) + server actions
 src/components/admin/       Admin shell, QR code, image field, confirm dialog
 src/app/api/health/         Health check route
@@ -135,7 +168,7 @@ src/lib/database.types.ts   Generated by npm run db:types (do not edit)
 src/lib/env.ts              Environment variable validation (zod)
 src/lib/supabase/           client.ts (browser), server.ts (staff), admin.ts (service role)
 supabase/migrations/        SQL migrations
-scripts/                    db.ts, seed.ts, verify-rls.ts (run through npm scripts)
+scripts/                    db.ts, seed.ts, verify-rls.ts, race-test.ts, generate-chime.ts
 ```
 
 ## Build phases
