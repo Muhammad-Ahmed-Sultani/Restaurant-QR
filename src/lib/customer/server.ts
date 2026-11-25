@@ -62,6 +62,9 @@ export function publicSettings(settings: RestaurantSettings): PublicSettings {
     order_notes_enabled: settings.order_notes_enabled,
     customer_can_cancel_order: settings.customer_can_cancel_order,
     payment_note: settings.payment_note,
+    chat_enabled: settings.chat_enabled,
+    call_waiter_enabled: settings.call_waiter_enabled,
+    request_bill_enabled: settings.request_bill_enabled,
   };
 }
 

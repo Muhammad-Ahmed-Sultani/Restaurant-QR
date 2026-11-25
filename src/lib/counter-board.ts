@@ -1,6 +1,7 @@
 // Pure counter dashboard logic (SRS 9.2, 9.4, K-03 ... K-06). No clock access:
 // callers pass `now` (server-corrected). Tested in counter-board.test.ts.
 import type { CounterOrder, CounterVisit } from "@/lib/counter/types";
+import { detectNew } from "@/lib/service-board";
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -103,14 +104,7 @@ export function detectNewPending(
   seen: ReadonlySet<string>,
   orders: Pick<CounterOrder, "id" | "status">[],
 ): { fresh: string[]; seen: Set<string> } {
-  const next = new Set(seen);
-  const fresh: string[] = [];
-  for (const order of orders) {
-    if (next.has(order.id)) continue;
-    next.add(order.id);
-    if (order.status === "pending") fresh.push(order.id);
-  }
-  return { fresh, seen: next };
+  return detectNew(seen, orders, (order) => order.status === "pending");
 }
 
 // Orders that were pending last time and have now been cancelled by the customer.

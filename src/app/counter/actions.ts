@@ -6,12 +6,17 @@ import {
   bumpOrder,
   cancelOrder,
   closeVisit,
+  loadFeatures,
+  markRequestSeen,
+  markThreadRead,
   rejectOrder,
+  sendStaffMessage,
   serveOrder,
   type OperationResult,
 } from "@/lib/counter/operations";
 import { COUNTER_SESSION_ERROR, getCounterStaff } from "@/lib/counter/session";
 import type { CounterResult } from "@/lib/counter/types";
+import { messageBodySchema } from "@/lib/service-board";
 import { broadcastTableRefresh } from "@/lib/table-refresh";
 
 // Counter actions (SRS 9.2). Server Actions are public POST endpoints, so each
@@ -28,7 +33,11 @@ const schemas = {
   bump: z.object({ orderId, readyAt: z.string().refine((s) => !Number.isNaN(Date.parse(s)), "Invalid time.") }),
   order: z.object({ orderId }),
   cancel: z.object({ orderId, expected: z.enum(["pending", "accepted"]) }),
-  close: z.object({ visitId: z.uuid(), cancelOpen: z.boolean() }),
+  // The ids of the unserved orders the staff member saw and confirmed.
+  close: z.object({ visitId: z.uuid(), cancelOrderIds: z.array(z.uuid()).max(100) }),
+  seen: z.object({ requestId: z.uuid() }),
+  reply: z.object({ visitId: z.uuid(), body: messageBodySchema }),
+  thread: z.object({ visitId: z.uuid() }),
 };
 
 type Staff = NonNullable<Awaited<ReturnType<typeof getCounterStaff>>>;
@@ -76,5 +85,26 @@ export async function cancel(input: unknown) {
 }
 
 export async function closeTable(input: unknown) {
-  return run(schemas.close, input, (s, d) => closeVisit(s.supabase, d.visitId, d.cancelOpen));
+  return run(schemas.close, input, (s, d) => closeVisit(s.supabase, d.visitId, d.cancelOrderIds));
+}
+
+// K-07, K-08. The switches are read fresh for every action: a feature that
+// was switched off is rejected even if the screen still shows it.
+
+export async function seenRequest(input: unknown) {
+  return run(schemas.seen, input, async (s, d) =>
+    markRequestSeen(s.supabase, d.requestId, await loadFeatures(s.supabase, s.restaurantId), new Date()),
+  );
+}
+
+export async function reply(input: unknown) {
+  return run(schemas.reply, input, async (s, d) =>
+    sendStaffMessage(s.supabase, s.restaurantId, d.visitId, d.body, await loadFeatures(s.supabase, s.restaurantId)),
+  );
+}
+
+export async function readThread(input: unknown) {
+  return run(schemas.thread, input, async (s, d) =>
+    markThreadRead(s.supabase, d.visitId, await loadFeatures(s.supabase, s.restaurantId), new Date()),
+  );
 }

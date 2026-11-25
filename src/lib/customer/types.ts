@@ -1,6 +1,7 @@
 // Shapes returned by the customer API (/api/t/[token]/...). Types only, safe
 // to import from client components.
 import type { OrderStatus } from "@/lib/order-status";
+import type { RequestType, Sender } from "@/lib/service-board";
 
 export type PublicRestaurant = {
   name: string;
@@ -13,6 +14,9 @@ export type PublicSettings = {
   order_notes_enabled: boolean;
   customer_can_cancel_order: boolean;
   payment_note: string;
+  chat_enabled: boolean;
+  call_waiter_enabled: boolean;
+  request_bill_enabled: boolean;
 };
 
 export type MenuItem = {
@@ -54,5 +58,22 @@ export type OrdersResponse = {
 };
 
 export type PlaceOrderResponse = { order: CustomerOrder };
+
+// Chat (C-10). "customer" = anyone at the table ("You" on the phone).
+export type ChatMessage = {
+  id: string;
+  sender: Sender;
+  body: string;
+  created_at: string;
+  read_by_customer_at: string | null;
+};
+
+export type MessagesResponse = { messages: ChatMessage[] };
+export type SendMessageResponse = { message: ChatMessage };
+
+// Waiter / bill requests (C-11): the open one of each type, or null.
+export type OpenRequest = { id: string; type: RequestType; created_at: string };
+export type RequestsResponse = { requests: Record<RequestType, OpenRequest | null> };
+export type CreateRequestResponse = { request: OpenRequest; created: boolean };
 
 export type ApiError = { error: string; unavailable_ids?: string[] };
