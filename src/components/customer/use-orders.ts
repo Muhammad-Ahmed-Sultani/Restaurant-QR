@@ -1,14 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createClient } from "@/lib/supabase/client";
 import type { CustomerOrder, OrdersResponse } from "@/lib/customer/types";
 
 const POLL_MS = 5_000;
 
 // Live orders for the table (SRS C-07, section 4): polling every 5 s as the
-// baseline, plus an immediate refetch on the Realtime "refresh" broadcast and
-// when the page becomes visible again. `now` is the server-corrected clock,
+// baseline, plus an immediate refetch when the page becomes visible again and
+// on the Realtime "refresh" broadcast (useTableChannel calls refresh). `now` is the server-corrected clock,
 // ticking every second, used for the derived status and countdown.
 export function useOrders(token: string) {
   const [data, setData] = useState<OrdersResponse | null>(null);
@@ -66,23 +65,6 @@ export function useOrders(token: string) {
     const timer = window.setInterval(() => setNow(Date.now() + offset.current), 1_000);
     return () => window.clearInterval(timer);
   }, []);
-
-  // Realtime broadcast "refresh" on table:{token}. Payload-free; we refetch.
-  useEffect(() => {
-    let supabase: ReturnType<typeof createClient>;
-    try {
-      supabase = createClient();
-    } catch {
-      return; // No Realtime config: polling still works.
-    }
-    const channel = supabase
-      .channel(`table:${token}`)
-      .on("broadcast", { event: "refresh" }, () => void refresh())
-      .subscribe();
-    return () => {
-      void supabase.removeChannel(channel);
-    };
-  }, [token, refresh]);
 
   return { data, failed, now, refresh, addOrder };
 }

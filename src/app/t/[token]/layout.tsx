@@ -18,6 +18,8 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  // Android: the keyboard shrinks the page, so the chat input stays above it.
+  interactiveWidget: "resizes-content",
   themeColor: "#f4f4f1",
 };
 
