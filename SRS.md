@@ -1,6 +1,6 @@
 # SRS — QR Table-Ordering System for Restaurants
 
-**Version:** 0.1 (prototype) · **Date:** 2026-11-24 · **Status:** Locked decisions unless the Changelog (section 17) says otherwise.
+**Version:** 0.2 (prototype) · **Date:** 2026-11-25 · **Status:** Locked decisions unless the Changelog (section 17) says otherwise.
 
 > **Read this first, every session.** This file is the single source of truth. Every build session must read it fully before writing code. If the request in a prompt conflicts with this file, stop and ask the user. If a decision changes, update this file and add a line to the Changelog.
 
@@ -116,7 +116,7 @@ All ids are `uuid` (default `gen_random_uuid()`), all rows have `created_at time
 - A visit is **created lazily**: on the first order, chat message, or waiter/bill request for a table with no open visit. **Browsing the menu does not create a visit** (so a fake scan creates nothing).
 - Anyone scanning a table's QR while a visit is open sees that visit's orders and chat (shared by everyone at the table).
 - **Bill** = sum of `total` of all non-cancelled, non-rejected orders in the visit.
-- **Close table** (counter): sets visit `closed`. Any order still `pending` or `accepted` triggers a confirmation dialog; if confirmed, those orders become `cancelled` (by staff). After close, the same QR shows a fresh state with no old orders or chat.
+- **Close table** (counter): sets visit `closed`. Any order still `pending` or `accepted` triggers a confirmation dialog listing those orders; if confirmed, **only the listed orders** become `cancelled` (by staff). If another unserved order arrived while the dialog was open, the close is refused and the dialog shows the updated list to confirm again. Closing also marks the visit's open waiter/bill requests as `seen`. Nothing is added to a visit that is being closed or is closed: a late order, message or request starts a new visit. After close, the same QR shows a fresh state with no old orders, chat or requests.
 
 ## 9. Order flow and automatic status logic
 
@@ -178,7 +178,7 @@ IDs are for traceability in prompts and tests.
 - **K-05** **In progress** list with live countdown, `+5 min`, **Served**, **Cancel**. Overdue = red.
 - **K-06** **Tables** view: every table with an open visit shows running total, number of orders, and **Close table** (with the confirmation from section 8).
 - **K-07** **Requests** strip: waiter/bill requests with table label, sound, **Seen** button.
-- **K-08** **Chat inbox**: per-table threads, unread badges, reply box.
+- **K-08** **Chat inbox**: per-table threads, unread badges, reply box. A new customer message plays a short sound, different from the new-order chime.
 - **K-09** Offline banner when the connection drops. Auto-reconnect and refetch on return.
 - **K-10** Everything updates without page refresh.
 
@@ -243,7 +243,7 @@ Each phase ends with something runnable. Do not start a phase before the previou
 ## 16. Assumptions (change if wrong)
 
 - Customer cancel is allowed only while the order is `pending` (before the counter accepts).
-- Closing a table with unserved orders marks them `cancelled` after a confirmation.
+- Closing a table with unserved orders marks them `cancelled` after a confirmation (only the orders the staff member confirmed; see section 8).
 - A table can have only one open visit; everyone at the table shares it.
 - Supabase free plan is used for the prototype; it may pause when inactive, so open it before a demo.
 - Demo staff accounts are created by the seed script; their credentials go in the README / `.env.example`, not in code.
@@ -251,3 +251,4 @@ Each phase ends with something runnable. Do not start a phase before the previou
 ## 17. Changelog
 
 - **0.1 (2026-11-24):** Initial SRS from planning discussion.
+- **0.2 (2026-11-25):** Phase 5 decisions. Section 8: Close table cancels only the orders shown in and confirmed through the dialog (a newer unserved order makes it refuse and show the updated list), marks the visit's open waiter/bill requests as seen, and nothing is ever added to a closing or closed visit. K-08: a new customer message plays a short sound, different from the new-order chime.

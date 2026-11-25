@@ -17,8 +17,12 @@ conflicts with it, stop and ask. Do not copy it here.
   New tables need `restaurant_id`, RLS, policies and explicit GRANTs (nothing is auto-granted).
 - Staff auth: `src/proxy.ts` (Next 16 "proxy", not middleware) routes by role; pages use
   `requireStaff()` from `src/lib/auth.ts`. Always `getUser()`, never `getSession()`.
-- Order status changes are conditional UPDATEs on the expected status (`src/lib/counter/operations.ts`);
-  closing a visit goes through `close_visit()`. Never write unconditional status updates.
+- Order and request status changes are conditional UPDATEs on the expected status
+  (`src/lib/counter/operations.ts`). Never write unconditional status updates.
+- Visits: customer writes go through `place_order()`, `customer_send_message()`,
+  `customer_request_service()` (all lock the open visit via `lock_open_visit()`); closing goes
+  through `close_visit(visit, confirmed_order_ids)`. Trigger `require_open_visit` refuses
+  messages/requests into a closed visit. New DB functions: explicit GRANTs, none for `anon`.
 - Never print secrets. Never run `supabase db reset` or `supabase start` (no Docker).
 
 ## Commands (PowerShell 5.1: chain with `;`, not `&&`)

@@ -33,8 +33,8 @@ npm run verify:rls   # must end with "All RLS checks passed."
 | `npm run db:types` | Regenerates `src/lib/database.types.ts` from the hosted schema |
 | `npm run seed` | Creates the demo restaurant (idempotent, safe to run again) |
 | `npm run verify:rls` | Proves restaurant isolation with real user sessions, then cleans up |
-| `npm run test` | Unit tests (`node:test` through tsx): customer order status and counter board logic |
-| `npm run test:race` | Concurrency checks against the real database (needs `npm run dev` running): accept vs customer cancel, double +5 min, order vs Close table. Cleans up after itself |
+| `npm run test` | Unit tests (`node:test` through tsx): customer order status, counter board logic, chat and request logic |
+| `npm run test:race` | Concurrency checks against the real database (needs `npm run dev` running): accept vs customer cancel, double +5 min, order vs Close table, ten identical waiter/bill taps, message/request/staff reply vs Close table. Cleans up after itself |
 
 All scripts load `.env.local` themselves. `db:push` and `db:types` use the Supabase Management API with `SUPABASE_ACCESS_TOKEN`; applied migrations are recorded in `supabase_migrations.schema_migrations`, the same table the Supabase CLI uses.
 
@@ -79,6 +79,7 @@ Try it:
 2. Open it on a phone, or in a desktop browser with the device toolbar at about 390 px wide. (To test from a real phone, set `NEXT_PUBLIC_APP_URL` to your computer's LAN address and open that.)
 3. Add dishes, adjust quantities, open the cart, add a special request and tap **Place order**. The Orders tab shows "Order received ✅ Waiting for confirmation".
 4. Open `/counter` in another window (see below), accept the order and watch the customer screen update on its own.
+5. Open the **Chat** tab and send a message; reply from the counter. Tap **Waiter** or **Bill** in the bottom bar: "A waiter is on the way" shows until the counter taps **Seen**.
 
 How it works:
 
@@ -87,7 +88,11 @@ How it works:
 - Orders are written only by the database function `place_order()` (migration `20261125120000_place_order.sql`). It reads names and prices from `menu_items`, rejects the whole order if any item is unavailable or from another restaurant, creates the table's visit on the first order, and computes the total. The browser never sends prices.
 - The cart lives in `localStorage` under `cart:{token}`. On load it is checked against the current menu; anything no longer available is removed with a message.
 - Status text and countdown are derived on the phone from `accepted_at`, `ready_at` and server time (`src/lib/order-status.ts`, SRS 9.3). The Orders tab polls every 5 seconds, refetches when the page becomes visible again, and also refetches immediately on the Realtime broadcast `refresh` on channel `table:{token}`, which the server sends after an order or a cancel.
-- Switches: the special-request box only appears if `order_notes_enabled`; Cancel only appears on pending orders if `customer_can_cancel_order`. The API enforces both.
+- Chat (C-10): `GET/POST /api/t/[token]/messages` and `POST .../messages/read`. Messages are 1 to 500 characters after trimming, shared by everyone at the table ("You" vs the restaurant's name, with times). The Chat tab shows a red unread badge for replies nobody at the table has opened; opening the chat marks them read. Enter sends; a failed send keeps the text and says why; a double tap sends once. The draft survives switching tabs. The bottom bar moves above the iOS keyboard (`visualViewport`); on Android the viewport meta `interactive-widget=resizes-content` does the same.
+- Waiter and bill (C-11): two buttons at the right of the bottom bar, reachable from every tab without covering the cart button or the chat input. `POST /api/t/[token]/requests` is idempotent while a request is open (the database allows one open request of each type per visit), so repeated taps create nothing new. "A waiter is on the way" / "Your bill is on the way" stays until the counter marks it seen.
+- A first message or request creates the table's visit, exactly like a first order, through `customer_send_message()` and `customer_request_service()` (migration `20261125140000_chat_and_requests.sql`).
+- One Realtime subscription per page (`use-table-channel.ts`) refetches orders, chat and requests on the "refresh" broadcast; each also polls every 5 seconds.
+- Switches: the special-request box only appears if `order_notes_enabled`; Cancel only appears on pending orders if `customer_can_cancel_order`; the Chat tab only with `chat_enabled`; Waiter and Bill only with `call_waiter_enabled` / `request_bill_enabled`. Switch changes reach an open page within 5 seconds. The API enforces all of them (403).
 - The brand colour, logo, name and currency symbol come from the restaurant row. Without a colour, a neutral green is used.
 
 ## Counter dashboard (`/counter`)
@@ -100,7 +105,8 @@ Try the full order flow:
 2. In a second window (or on a phone), open a customer URL from `npm run seed` and place an order. It appears under **New orders** within a few seconds with one chime.
 3. **Accept**, then tap a preset (15 / 20 / 30 / 45 by default, from Settings) or type other minutes. The customer screen switches to "being prepared" with a countdown.
 4. In **In progress**: **+5 min** adds five minutes; **Served** finishes the order. A ticket turns red and moves to the top once its ready time has passed.
-5. Under **Open tables**, **Close table** after payment. If an order is not served yet, a dialog lists it and cancels it only after you confirm. The customer page then starts fresh.
+5. Under **Open tables**, **Close table** after payment. If an order is not served yet, a dialog lists it and cancels only the listed orders after you confirm. If another order arrives while the dialog is open, nothing is cancelled and the dialog shows the new list ("The list changed"). The customer page then starts fresh, with no old orders, chat or requests.
+6. Send a chat message and tap Waiter / Bill on the phone: a short "knock" sound plays (different from the order chime), the request appears in the amber **Requests** band and the table card shows "1 new message".
 
 What is on screen:
 
@@ -109,14 +115,18 @@ What is on screen:
 - In progress: countdown from server time, ready time, **+5 min**, **Served**, **Cancel** (asks first).
 - Open tables: one card per open visit with number of orders, running total (cancelled and rejected orders excluded), the served orders and **Close table**.
 - A small notice appears when a customer cancels a pending order (only possible if the restaurant allows it).
+- Requests (K-07): an amber band under the header, only when there are open requests, oldest first: table, Waiter (amber) or Bill (teal), time waiting (red after 3 minutes), the running total on bill requests, and a one-tap **Seen**. It stays on screen while the columns scroll.
+- Chat (K-08): the third column switches between **Open tables** and **Chat** (on narrow screens these are separate tabs). One thread per open table with messages, newest activity first, unread badges; Enter sends a reply. A thread is marked read only while it is really on screen (column showing, tab visible, shift started). A table card with unread messages shows "N new messages"; tapping it opens that thread. New orders and In progress stay visible next to the chat at 1280 px.
 
 How it works:
 
 - The page is rendered on the server with the staff session, then kept live in the browser: Supabase Realtime `postgres_changes` on `orders` and `visits` filtered by `restaurant_id` (RLS applies to the staff session) triggers a refetch of `GET /api/counter/state`; it also polls every 10 seconds, refetches when the browser comes back online or the tab becomes visible, and resubscribes by itself after a disconnect. If the session expires, the page goes to `/login`.
 - Actions are server actions (`src/app/counter/actions.ts`): counter or owner only, zod-validated, run with the staff client so RLS applies. Every status change is a single UPDATE that only matches the expected current status, so two screens (or a customer cancelling) can never overwrite each other; the loser sees a short message and the screen refreshes. **+5 min** also matches the ready time the screen showed, so a double tap adds five minutes once.
-- Close table calls the database function `close_visit()` (migration `20261125130000_close_visit.sql`), which locks the visit and runs in one transaction. `place_order()` locks the open visit too, so an order arriving during a close goes into a new visit instead of a closed one.
+- Close table calls the database function `close_visit(visit_id, cancel_order_ids)` (migration `20261125140100_close_visit_confirmed.sql`), which locks the visit and runs in one transaction. It cancels only the orders passed in (the ones the dialog showed), refuses with the full current list if any other order is unserved, and marks the visit's open requests seen. `place_order()`, `customer_send_message()` and `customer_request_service()` lock the open visit too (`lock_open_visit()`), so anything arriving during a close goes into a new visit; the trigger `require_open_visit` refuses any other write (for example a staff reply) into a closed visit.
 - After every action the table's phones get the "refresh" broadcast, so the customer screen changes immediately.
-- Sound: `public/sounds/new-order.wav`, generated by `npx tsx scripts/generate-chime.ts`. It plays once per genuinely new pending order; orders already there when the page loads, refetches and reconnects never ring again.
+- Seen, reply and mark-read are server actions with the staff client (RLS); they read the switches on every call and reject a feature that was switched off (`disabled`). Seen is a conditional UPDATE (`open` to `seen`), so two screens cannot both "win". A reply to a table that is being closed waits for the close and is then refused; it is never saved into a closed visit.
+- Sounds: `public/sounds/new-order.wav` (new order) and `public/sounds/service.wav` (new request or customer message), both generated by `npx tsx scripts/generate-chime.ts`. Each plays once per genuinely new item; items already there when the page loads (or before Start shift), refetches and reconnects never sound again. Sound off silences both.
+- Live data: Realtime `postgres_changes` on `orders`, `visits`, `messages` and `service_requests`, plus the 10-second poll. Switch changes in the admin panel reach the counter with the next poll.
 
 ## Database and security
 
@@ -125,6 +135,7 @@ How it works:
 - Row Level Security is on for every table. `current_restaurant_id()` and `current_staff_role()` look up the logged-in user in `staff`. Staff only see their own restaurant; menu, categories, tables and settings are owner-only writes.
 - Privileges are granted explicitly: `anon` has no access to any table (customers go through server routes with the service role), `authenticated` gets only what its policies need.
 - Storage bucket `menu-images` is public-read; only an owner can write, inside the folder named after their `restaurant_id`.
+- Database functions have explicit grants: `place_order`, `customer_send_message`, `customer_request_service` for the service role only; `close_visit` for staff (RLS applies inside); `lock_open_visit` is internal and callable by no client role. `anon` can execute none of them.
 - `npm run verify:rls` is the proof. Run it after every schema or policy change.
 
 ## Environment variables
@@ -146,16 +157,17 @@ SRS.md                      Requirements (source of truth)
 CLAUDE.md                   Instructions for AI coding sessions
 src/app/page.tsx            Developer index linking to every route
 src/app/t/[token]/          Customer app page (server-rendered first view)
-src/app/api/t/[token]/      Customer API: menu, orders, cancel (service role, token-scoped)
-src/components/customer/    Customer UI: menu, cart sheet, order tickets, cart/orders hooks
-src/lib/customer/           Server data access for customer routes + shared response types
+src/app/api/t/[token]/      Customer API: menu, orders, cancel, messages, requests (service role, token-scoped)
+src/components/customer/    Customer UI: menu, cart sheet, order tickets, chat, cart/orders/service hooks
+src/lib/customer/           Server data access for customer routes (server.ts, service.ts) + response types
 src/lib/order-status.ts     Derived order status and countdown (+ order-status.test.ts)
 src/app/login/              Staff login
 src/app/counter/            Counter dashboard page + server actions
 src/app/api/counter/state/  Counter state route (staff session, polled)
-src/components/counter/     Counter UI: tickets, table cards, header, live-data and shift hooks
+src/components/counter/     Counter UI: tickets, table cards, requests strip, chat inbox, header, live-data and shift hooks
 src/lib/counter/            Counter operations (conditional updates, close_visit) + shared types
 src/lib/counter-board.ts    Sorting, overdue, countdown, totals, new-order detection (+ tests)
+src/lib/service-board.ts    Chat and request logic: message rules, threads, unread, sound detection (+ tests)
 src/app/admin/              Admin panel (menu, tables, tables/print, settings) + server actions
 src/components/admin/       Admin shell, QR code, image field, confirm dialog
 src/app/api/health/         Health check route
