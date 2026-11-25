@@ -41,7 +41,7 @@ export function CounterHeader({
   awake: boolean;
 }) {
   return (
-    <header className="sticky top-0 z-30 flex items-center gap-3 border-b border-(--rail-deep) bg-(--ticket) px-4 py-3 sm:gap-4 sm:px-5">
+    <header className="flex items-center gap-3 border-b border-(--rail-deep) bg-(--ticket) px-4 py-3 sm:gap-4 sm:px-5">
       <div className="flex min-w-0 items-center gap-3">
         <BrandMark name={restaurant.name} logoUrl={restaurant.logo_url} className="size-11" />
         <div className="min-w-0">

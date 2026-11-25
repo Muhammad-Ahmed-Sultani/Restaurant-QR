@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const SOUND_URL = "/sounds/new-order.wav";
+// Waiter/bill requests and customer messages: a different, shorter sound.
+const SERVICE_SOUND_URL = "/sounds/service.wav";
 const MUTE_KEY = "counter:muted";
 const GAP_MS = 1_200; // several new orders: one chime each, spaced out
 
@@ -18,7 +20,9 @@ export function useShift() {
   const [muted, setMuted] = useState(false);
   const [awake, setAwake] = useState(false);
   const [chimes, setChimes] = useState(0);
+  const [pings, setPings] = useState(0);
   const audio = useRef<HTMLAudioElement | null>(null);
+  const serviceAudio = useRef<HTMLAudioElement | null>(null);
   const lock = useRef<WakeLockSentinelLike | null>(null);
   const queue = useRef<number[]>([]);
 
@@ -46,20 +50,27 @@ export function useShift() {
 
   const start = useCallback(async () => {
     const element = new Audio(SOUND_URL);
+    const service = new Audio(SERVICE_SOUND_URL);
     element.preload = "auto";
+    service.preload = "auto";
     audio.current = element;
+    serviceAudio.current = service;
     setStarted(true);
-    try {
-      // Silent play inside the tap: from now on play() is allowed.
-      element.muted = true;
-      await element.play();
-      element.pause();
-      element.currentTime = 0;
-    } catch {
-      // Autoplay still blocked (rare): the next chime will try again.
-    } finally {
-      element.muted = false;
-    }
+    // Silent play inside the tap: from now on play() is allowed.
+    await Promise.all(
+      [element, service].map(async (el) => {
+        try {
+          el.muted = true;
+          await el.play();
+          el.pause();
+          el.currentTime = 0;
+        } catch {
+          // Autoplay still blocked (rare): the next sound will try again.
+        } finally {
+          el.muted = false;
+        }
+      }),
+    );
     await requestWakeLock();
   }, [requestWakeLock]);
 
@@ -94,21 +105,28 @@ export function useShift() {
     mutedRef.current = muted;
   }, [muted]);
 
-  // One chime per new order. Counted even when muted (the count is what the
-  // dashboard announced; muting only silences it).
-  const chime = useCallback((count: number) => {
-    for (let i = 0; i < count; i++) {
-      const timer = window.setTimeout(() => {
-        queue.current = queue.current.filter((t) => t !== timer);
-        setChimes((n) => n + 1);
-        const element = audio.current;
-        if (!element || mutedRef.current) return;
-        element.currentTime = 0;
-        void element.play().catch(() => {});
-      }, i * GAP_MS);
-      queue.current.push(timer);
-    }
-  }, []);
+  // Plays `count` sounds, spaced out. Counted even when muted (the count is
+  // what the dashboard announced; muting only silences it).
+  const play = useCallback(
+    (count: number, source: { current: HTMLAudioElement | null }, counted: (update: (n: number) => number) => void) => {
+      for (let i = 0; i < count; i++) {
+        const timer = window.setTimeout(() => {
+          queue.current = queue.current.filter((t) => t !== timer);
+          counted((n) => n + 1);
+          const element = source.current;
+          if (!element || mutedRef.current) return;
+          element.currentTime = 0;
+          void element.play().catch(() => {});
+        }, i * GAP_MS);
+        queue.current.push(timer);
+      }
+    },
+    [],
+  );
 
-  return { started, start, muted, toggleMute, awake, chime, chimes };
+  // One chime per new order; one service sound per new request or message.
+  const chime = useCallback((count: number) => play(count, audio, setChimes), [play]);
+  const ping = useCallback((count: number) => play(count, serviceAudio, setPings), [play]);
+
+  return { started, start, muted, toggleMute, awake, chime, chimes, ping, pings };
 }

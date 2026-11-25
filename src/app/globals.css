@@ -180,6 +180,13 @@
   --note: #fff1b8;
   --note-ink: #5c4300;
   --live: #1f8a57;
+  /* K-07 requests: amber strip; waiter = amber, bill = deep teal. */
+  --request-strip: #fff4d6;
+  --request-edge: #f0b429;
+  --waiter: #f5a623;
+  --waiter-ink: #3b2600;
+  --bill: #0f5f66;
+  --bill-ink: #ffffff;
   font-family: var(--font-counter), var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
 }
 

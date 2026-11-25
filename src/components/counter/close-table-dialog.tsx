@@ -14,10 +14,12 @@ import { Button } from "@/components/ui/button";
 import type { OpenOrderRef } from "@/lib/counter/types";
 import { formatPrice } from "@/lib/format";
 
-export type CloseRequest = { visitId: string; tableLabel: string; orders: OpenOrderRef[] };
+/** `changed`: the server refused because the list was out of date (a new order arrived). */
+export type CloseRequest = { visitId: string; tableLabel: string; orders: OpenOrderRef[]; changed: boolean };
 
 // SRS 8: closing a table with orders that are not served needs an explicit
-// confirmation, and only then are those orders cancelled.
+// confirmation, and only the orders listed here are cancelled. If another
+// order arrives meanwhile, the server refuses and this dialog shows the new list.
 export function CloseTableDialog({
   request,
   symbol,
@@ -49,6 +51,11 @@ export function CloseTableDialog({
                 next guests.
               </AlertDialogDescription>
             </AlertDialogHeader>
+            {shown.changed && (
+              <p role="alert" className="rounded-lg bg-(--note) px-3 py-2.5 text-base font-semibold text-(--note-ink)">
+                The list changed while this was open. Check it again before closing.
+              </p>
+            )}
             <ul className="divide-y rounded-lg border text-base">
               {shown.orders.map((order) => (
                 <li key={order.id} className="flex items-baseline justify-between gap-3 px-3 py-2.5">

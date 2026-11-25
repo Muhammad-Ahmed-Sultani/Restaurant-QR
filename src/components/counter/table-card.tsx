@@ -1,5 +1,6 @@
 "use client";
 
+import { MessageCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { VisitSummary } from "@/lib/counter-board";
 import { formatPrice } from "@/lib/format";
@@ -12,12 +13,17 @@ export function TableCard({
   visit,
   symbol,
   busy,
+  unread,
   onClose,
+  onOpenChat,
 }: {
   visit: VisitSummary;
   symbol: string;
   busy: boolean;
+  /** Unread customer messages (K-08); tapping the badge opens the thread. */
+  unread: number;
   onClose: () => void;
+  onOpenChat: () => void;
 }) {
   const pending = visit.unserved.filter((o) => o.status === "pending").length;
   const cooking = visit.unserved.length - pending;
@@ -42,6 +48,18 @@ export function TableCard({
           <p className="mt-1.5 text-sm text-(--ink-soft)">Running total</p>
         </div>
       </div>
+
+      {unread > 0 && (
+        <button
+          type="button"
+          onClick={onOpenChat}
+          className="mt-3 flex h-12 w-full items-center gap-2.5 rounded-lg bg-primary px-3 text-left text-base font-semibold text-primary-foreground outline-none focus-visible:ring-3 focus-visible:ring-(--ink)"
+        >
+          <MessageCircle className="size-5" aria-hidden />
+          {unread} new message{unread === 1 ? "" : "s"}
+          <span className="ml-auto text-sm font-medium opacity-85">Open chat</span>
+        </button>
+      )}
 
       {visit.served.length > 0 && (
         <ul className="mt-3 divide-y divide-(--rule) border-y border-(--rule)">

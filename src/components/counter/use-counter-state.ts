@@ -12,8 +12,8 @@ export type Connection = "connecting" | "live" | "reconnecting";
 type Listener = (previous: CounterState, next: CounterState) => void;
 
 // Live counter data (K-09, K-10).
-//   * Supabase Realtime postgres_changes on orders and visits of this
-//     restaurant, through the staff browser session (RLS applies). An event is
+//   * Supabase Realtime postgres_changes on orders, visits, messages and
+//     service requests of this restaurant, through the staff browser session (RLS applies). An event is
 //     only a signal: the full state (items included) is refetched.
 //   * Polling every 10 s as a fallback, plus a refetch on reconnect, when the
 //     browser comes back online and when the page becomes visible.
@@ -72,6 +72,9 @@ export function useCounterState(initial: CounterState, onChange: Listener) {
     },
     [apply],
   );
+
+  // Any other local change (for example messages marked read), same rules.
+  const patchState = useCallback((update: (state: CounterState) => CounterState) => apply(update(current.current)), [apply]);
 
   // Clock tick. Until the first fetch, the server time from the page render is used.
   useEffect(() => {
@@ -159,7 +162,9 @@ export function useCounterState(initial: CounterState, onChange: Listener) {
       const mine = supabase
         .channel(`counter:${restaurantId}:${Date.now()}`)
         .on("postgres_changes", { event: "*", schema: "public", table: "orders", filter }, signal)
-        .on("postgres_changes", { event: "*", schema: "public", table: "visits", filter }, signal);
+        .on("postgres_changes", { event: "*", schema: "public", table: "visits", filter }, signal)
+        .on("postgres_changes", { event: "*", schema: "public", table: "messages", filter }, signal)
+        .on("postgres_changes", { event: "*", schema: "public", table: "service_requests", filter }, signal);
       channel = mine;
       mine.subscribe((status) => {
         if (disposed || channel !== mine) return;
@@ -201,5 +206,5 @@ export function useCounterState(initial: CounterState, onChange: Listener) {
     };
   }, [restaurantId, refresh, toLogin]);
 
-  return { data, now, connection, online, fetchFailed, refresh, patchOrder, toLogin };
+  return { data, now, connection, online, fetchFailed, refresh, patchOrder, patchState, toLogin };
 }
