@@ -372,8 +372,63 @@ async function main() {
     );
   }
 
-  // --- 7. storage: owners write only to their own restaurant folder ------------------
-  console.log("\n7. Storage bucket menu-images");
+  // --- 7. close_visit(): staff of the visit's own restaurant only ----------------------
+  // Uses the open visit that section 6 created on the canary table (it holds one
+  // pending order). The section 6 cleanup removes it together with its orders.
+  console.log("\n7. close_visit() function");
+  {
+    const visitRow = must(
+      await admin.from("visits").select("id").eq("table_id", canary.tables!).eq("status", "open").maybeSingle(),
+      "Read canary open visit",
+    ) as Row | null;
+    if (!visitRow) throw new Error("No open canary visit (section 6 did not place an order).");
+    const visitId = String(visitRow.id);
+    const visitState = async () => {
+      const visit = must(await admin.from("visits").select("status").eq("id", visitId).single(), "Read visit") as Row;
+      const orders = must(
+        await admin.from("orders").select("status, cancelled_by").eq("visit_id", visitId),
+        "Read visit orders",
+      ) as Row[];
+      return { status: String(visit.status), orders };
+    };
+    const untouched = async () => {
+      const s = await visitState();
+      return s.status === "open" && s.orders.length > 0 && s.orders.every((o) => o.status === "pending");
+    };
+
+    const anonClose = await anon.rpc("close_visit", { p_visit_id: visitId, p_cancel_open: true });
+    record(anonClose.error?.code === "42501" && (await untouched()), "anon cannot call close_visit", anonClose.error?.code ?? "called!");
+
+    const otherClose = await other.client.rpc("close_visit", { p_visit_id: visitId, p_cancel_open: true });
+    record(
+      otherClose.error?.message === "visit_not_found" && (await untouched()),
+      "second owner cannot close a demo visit",
+      otherClose.error?.message ?? "closed!",
+    );
+
+    const refused = await counter.client.rpc("close_visit", { p_visit_id: visitId, p_cancel_open: false });
+    record(
+      refused.error?.message === "open_orders" && (await untouched()),
+      "close_visit refuses while orders are unserved (no confirmation)",
+      refused.error?.message ?? "closed!",
+    );
+
+    const closed = await counter.client.rpc("close_visit", { p_visit_id: visitId, p_cancel_open: true });
+    const after = await visitState();
+    record(
+      !closed.error &&
+        after.status === "closed" &&
+        after.orders.every((o) => o.status === "cancelled" && o.cancelled_by === "staff"),
+      "demo counter can close a demo visit, cancelling unserved orders (confirmed)",
+      closed.error?.message ?? `visit ${after.status}`,
+    );
+
+    const again = await counter.client.rpc("close_visit", { p_visit_id: visitId, p_cancel_open: true });
+    record(again.error?.message === "visit_not_open", "closing an already closed visit is refused", again.error?.message ?? "closed twice!");
+  }
+
+  // --- 8. storage: owners write only to their own restaurant folder ------------------
+  console.log("\n8. Storage bucket menu-images");
   const file = () => new Blob(["rls test"], { type: "text/plain" });
   const demoPath = `${demoId}/rls-test-${run}.txt`;
   const otherPath = `${otherId}/rls-test-${run}.txt`;

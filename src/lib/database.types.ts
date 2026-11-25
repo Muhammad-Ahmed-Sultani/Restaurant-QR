@@ -478,6 +478,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      close_visit: {
+        Args: { p_cancel_open?: boolean; p_visit_id: string }
+        Returns: Json
+      }
       current_restaurant_id: { Args: never; Returns: string }
       current_staff_role: { Args: never; Returns: string }
       place_order: {
