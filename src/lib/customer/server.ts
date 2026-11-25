@@ -2,6 +2,7 @@ import "server-only";
 import { z } from "zod";
 import { parseSettings, type RestaurantSettings } from "@/lib/settings";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { broadcastTableRefresh } from "@/lib/table-refresh";
 import type {
   CustomerOrder,
   MenuCategory,
@@ -188,14 +189,7 @@ export async function getOrder(ctx: TableContext, orderId: string, visitId?: str
 }
 
 // "Refetch now" signal for every phone at this table (SRS section 4). The
-// payload is empty: clients reload through the API. Failure is not fatal;
-// the 5 second polling in the UI is the fallback.
+// payload is empty: clients reload through the API. See broadcastTableRefresh.
 export async function notifyTable(ctx: TableContext): Promise<void> {
-  try {
-    const channel = ctx.admin.channel(`table:${ctx.token}`);
-    await channel.httpSend("refresh", {});
-    await ctx.admin.removeChannel(channel);
-  } catch (error) {
-    console.warn("Realtime broadcast failed:", error instanceof Error ? error.message : error);
-  }
+  await broadcastTableRefresh(ctx.admin, ctx.token);
 }
