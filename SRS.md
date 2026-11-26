@@ -1,6 +1,6 @@
 # SRS — QR Table-Ordering System for Restaurants
 
-**Version:** 0.2 (prototype) · **Date:** 2026-11-25 · **Status:** Locked decisions unless the Changelog (section 17) says otherwise.
+**Version:** 0.3 (prototype) · **Date:** 2026-11-27 · **Status:** Locked decisions unless the Changelog (section 17) says otherwise.
 
 > **Read this first, every session.** This file is the single source of truth. Every build session must read it fully before writing code. If the request in a prompt conflicts with this file, stop and ask the user. If a decision changes, update this file and add a line to the Changelog.
 
@@ -23,7 +23,7 @@ A web system for restaurants where each table has a unique QR code. Customers sc
 |---|---|---|
 | **Customer** | Diner at a table | No login, no account, no personal data. Identified only by the table's QR token. |
 | **Counter** | Staff at the laptop | Counter dashboard only. |
-| **Owner** | Restaurant manager | Admin panel + counter dashboard. |
+| **Owner** | Restaurant manager | Admin panel (including Insights, A-06) + counter dashboard. |
 | **Super Admin** | The builder (us) | Cross-restaurant. **Deferred**: create restaurants with a seed script for now, no UI. |
 
 ## 3. Locked decisions (summary)
@@ -58,6 +58,7 @@ A web system for restaurants where each table has a unique QR code. Customers sc
 | QR generation | **`qrcode`** npm package | Generated in the admin panel. |
 | QR printing | Printable HTML page + browser print (`window.print()`), print CSS | No PDF library needed. |
 | Validation | **zod** | All API input and the settings object. |
+| Charts (Insights) | Plain HTML/CSS bars, no chart library | Three simple bar charts do not justify a dependency. |
 | Cart | React state + `localStorage` keyed by `qr_token` | No server cart. |
 | Sound alerts | Short bundled audio file in `/public/sounds`, played via `HTMLAudioElement` after the "Start shift" tap | Browsers block sound until a user tap. |
 | Keep screen awake | **Screen Wake Lock API** on the counter dashboard | |
@@ -91,6 +92,9 @@ Stored as one `settings` JSONB column on `restaurants`, parsed with a zod schema
 | `overdue_grace_minutes` | 5 | After `ready_at` passes by this much, the customer sees the delay message. |
 | `payment_note` | `"Pay at your table"` | Text shown to customers (display only). |
 | `kitchen_screen_enabled` | false | **Reserved. Not built in the prototype.** |
+| `insights_enabled` | true | Owner's Insights page (A-06). Off: no menu link, the page says it is off, the database functions refuse. |
+| `timezone` | `"Asia/Karachi"` | IANA time zone for business dates and times on the Insights page. Never the server's or browser's zone. |
+| `business_day_start_hour` | 5 | Hour (0-23) the business day starts. An order before it counts on the previous date. |
 
 Rules: if a switch is off, the UI element is **not rendered** and the matching API route **rejects** the request.
 
@@ -103,11 +107,14 @@ All ids are `uuid` (default `gen_random_uuid()`), all rows have `created_at time
 - **tables**: `id`, `restaurant_id`, `label` (e.g. "T1"), `qr_token` (unique, random), `is_active`. Unique (`restaurant_id`, `label`).
 - **categories**: `id`, `restaurant_id`, `name`, `sort_order`, `is_active`.
 - **menu_items**: `id`, `restaurant_id`, `category_id`, `name`, `description`, `price`, `image_url`, `is_available` (false = "Out of stock", hidden from customers), `sort_order`.
-- **visits** (one customer group's stay at a table): `id`, `restaurant_id`, `table_id`, `status` (`open` | `closed`), `opened_at`, `closed_at`. **Only one open visit per table** (partial unique index).
-- **orders**: `id`, `restaurant_id`, `visit_id`, `table_id`, `status` (`pending` | `accepted` | `served` | `rejected` | `cancelled`), `note` (≤ 300 chars), `total`, `accepted_at`, `ready_at`, `served_at`, `cancelled_by` (`customer` | `staff` | null).
+- **visits** (one customer group's stay at a table = one **bill**): `id`, `restaurant_id`, `table_id`, `status` (`open` | `closed`), `opened_at`, `closed_at`, `ref_no` (bill number, shown as `B-123`), `is_sample`. **Only one open visit per table** (partial unique index).
+- **orders**: `id`, `restaurant_id`, `visit_id`, `table_id`, `status` (`pending` | `accepted` | `served` | `rejected` | `cancelled`), `note` (≤ 300 chars), `total`, `accepted_at`, `ready_at`, `served_at`, `cancelled_by` (`customer` | `staff` | null), `ref_no` (order number, shown as `O-456`), `is_sample`.
 - **order_items**: `id`, `restaurant_id`, `order_id`, `menu_item_id`, `name_snapshot`, `price_snapshot`, `quantity`. Snapshots keep old orders correct if the menu changes later.
 - **messages**: `id`, `restaurant_id`, `visit_id`, `sender` (`customer` | `staff`), `body` (≤ 500 chars), `read_by_staff_at`, `read_by_customer_at`.
 - **service_requests**: `id`, `restaurant_id`, `visit_id`, `table_id`, `type` (`waiter` | `bill`), `status` (`open` | `seen`), `seen_at`.
+- **reference_counters**: `restaurant_id`, `kind` (`order` | `bill`), `last_value`. Used only by the trigger that numbers orders and bills; no client role can read it.
+
+**Reference numbers:** `ref_no` on orders and visits is assigned by a database trigger, unique per restaurant (`unique (restaurant_id, ref_no)`), counting up from 1 per restaurant and kind. Orders placed at the same moment queue on the restaurant's counter row, so each gets its own number. Rows that existed before were numbered in time order. **Sample data:** `is_sample = true` marks rows created by `npm run seed:history` (order lines belong to their order).
 
 **RLS (staff access):** a helper `current_restaurant_id()` looks up the logged-in user's restaurant in `staff`. On every business table: staff can select/insert/update/delete only rows where `restaurant_id = current_restaurant_id()`. Writes to menu, categories, tables and settings require `role = 'owner'`. Customers have **no** direct DB access; they only go through server routes.
 
@@ -188,6 +195,16 @@ IDs are for traceability in prompts and tests.
 - **A-03** Tables: add tables (label), see QR, **regenerate token** (invalidates the old QR), activate/deactivate.
 - **A-04** **Print QR sheet**: printable page, one card per table with restaurant name, "Table T1", QR, "Scan to order".
 - **A-05** Settings page: all switches from section 6, branding (name, logo, color, currency symbol).
+- **A-06** **Insights** (`/admin/insights`, owner only, switch `insights_enabled`): past sales for marketing and business decisions, in plain words. No table numbers.
+  - Definitions. **Bill** = all orders of one visit. **Order** = one Place Order. **Sales** = served orders only, from `order_items` price snapshots; cancelled and rejected orders are shown separately (count and value); pending and accepted orders are not counted yet. **Business date** = local date in `timezone`, minus `business_day_start_hour` (with 5, an order at 00:30 or 04:59 counts on the previous date). A bill and all its orders count on the business date of the bill's **first** order, so bill totals and sales totals always match. Hour charts use each order's own local time.
+  - Date filters: Today, Yesterday, This week (from Monday), This month, Custom range (up to 5 years, not in the future). The selected dates are always shown in words.
+  - Summary: total sales, bills (with at least one served order), orders (served), average bill (sales / bills), each compared with the previous period of the same length (This week: the same weekdays of last week; otherwise the days just before). Cancelled/rejected shown apart.
+  - Charts: sales over time (day / week / month), busiest hours (served orders by hour, all days added), busiest days of the week (average sales per weekday; needs a range of 7+ days). One line under each chart explains it; "See the numbers" shows a table.
+  - Items: best and slowest sellers by quantity, with sales; slowest includes menu items with no sales.
+  - Bills list: bill number, date, day, time (first order), items, total, status (Open / Completed / Cancelled = nothing served). 20 per page, sort by time or amount, search by bill or order number (`B-12`, `O-40` or a plain number), filter by status and item (bills with at least one line of that item). Opening a bill shows each order with number, time, items, quantities, unit prices and totals.
+  - Download for Excel (`/admin/insights/export`): CSV of every line of every bill in the filtered list (all pages), one row per order item: bill, order, date, day, time, item, quantity, unit price, line total, order status, bill status. UTF-8 with BOM, CRLF; text starting with `= + - @`, tab or CR gets a leading apostrophe so Excel never runs it as a formula.
+  - All totals are computed in the database by `insights_*` functions that return one value each (never cut off by the API row limit). They run with the owner's session (RLS) and refuse anyone who is not an owner, and a restaurant with the switch off. Nothing for `anon`.
+  - Sample history for pitches: `npm run seed:history` creates about 90 days of closed sample bills for the demo restaurant (marked `is_sample`, never on the counter, no sounds); running it again adds nothing; `-- --remove` deletes only sample rows. The page shows "Includes sample data" when they are in view.
 
 ## 11. Routes
 
@@ -197,6 +214,7 @@ IDs are for traceability in prompts and tests.
 | `/login` | Staff login |
 | `/counter` | Counter dashboard |
 | `/admin`, `/admin/menu`, `/admin/tables`, `/admin/tables/print`, `/admin/settings` | Admin panel |
+| `/admin/insights`, `/admin/insights/export` | Insights page and its CSV download (owner only, A-06) |
 | `/api/t/[token]/...` | Customer API (menu, orders, cancel, messages, requests). Server-only, token-validated. |
 
 ## 12. Non-functional requirements (prototype level)
@@ -210,7 +228,7 @@ IDs are for traceability in prompts and tests.
 
 ## 13. Out of scope for the prototype
 
-Online payments · tax / service charge · multiple languages · kitchen screen / printer · reports and analytics · Super Admin UI · staff management UI · rate limiting and abuse protection · load testing · custom domains · native apps · AI features · item variants/modifiers · discounts · reservations.
+Online payments · tax / service charge · multiple languages · kitchen screen / printer · reports and analytics beyond the Insights page (A-06), such as profit or cost tracking, customer identity, emailed or scheduled reports and AI summaries · Super Admin UI · staff management UI · rate limiting and abuse protection · load testing · custom domains · native apps · AI features · item variants/modifiers · discounts · reservations.
 
 *(Design must not block these. Keep code modular so they can be added later.)*
 
@@ -226,6 +244,7 @@ Each phase ends with something runnable. Do not start a phase before the previou
 | **3. Customer app** | C-01 … C-09, C-12 | Scan a real QR on a phone → order → see countdown and auto-changing status |
 | **4. Counter dashboard** | K-01 … K-06, K-09, K-10 | Order from phone appears on laptop with sound; accept → served → close works |
 | **5. Chat + requests** | C-10, C-11, K-07, K-08 | Chat, waiter and bill requests work both ways, respect switches |
+| **5B. Insights** | A-06, settings `timezone`, `business_day_start_hour`, `insights_enabled`, reference numbers, `npm run seed:history` | Owner sees correct sales by business day, bills and items; numbers match an independent calculation; CSV opens in Excel |
 | **6. Demo polish** | Branding pass, empty/error states, PWA manifest, demo data, short demo script in README | A 5-minute pitch demo runs without a hitch |
 
 ## 15. Rules for every build session
@@ -252,3 +271,4 @@ Each phase ends with something runnable. Do not start a phase before the previou
 
 - **0.1 (2026-11-24):** Initial SRS from planning discussion.
 - **0.2 (2026-11-25):** Phase 5 decisions. Section 8: Close table cancels only the orders shown in and confirmed through the dialog (a newer unserved order makes it refuse and show the updated list), marks the visit's open waiter/bill requests as seen, and nothing is ever added to a closing or closed visit. K-08: a new customer message plays a short sound, different from the new-order chime.
+- **0.3 (2026-11-27):** Owner-approved Insights page: new requirement A-06 and phase 5B. Section 6: settings `insights_enabled`, `timezone`, `business_day_start_hour`. Section 7: `ref_no` and `is_sample` on visits and orders, table `reference_counters`, reference-number and sample-data rules. Section 11: `/admin/insights` and `/admin/insights/export`. Section 13: reports and analytics stay out of scope except A-06. Section 4: charts are plain HTML/CSS.

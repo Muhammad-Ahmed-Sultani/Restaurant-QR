@@ -23,6 +23,9 @@ conflicts with it, stop and ask. Do not copy it here.
   `customer_request_service()` (all lock the open visit via `lock_open_visit()`); closing goes
   through `close_visit(visit, confirmed_order_ids)`. Trigger `require_open_visit` refuses
   messages/requests into a closed visit. New DB functions: explicit GRANTs, none for `anon`.
+- Insights (A-06): numbers only from the `insights_*` DB functions (owner check inside, one jsonb each,
+  never row-limited). Dates via `src/lib/insights.ts` + settings `timezone`/`business_day_start_hour`,
+  never the server's or browser's zone. `ref_no` is set by a trigger; sample rows have `is_sample`.
 - Never print secrets. Never run `supabase db reset` or `supabase start` (no Docker).
 
 ## Commands (PowerShell 5.1: chain with `;`, not `&&`)
@@ -33,7 +36,9 @@ conflicts with it, stop and ask. Do not copy it here.
 - `npm run db:push` : apply new migrations to the hosted project (Management API)
 - `npm run db:types` : regenerate `src/lib/database.types.ts`
 - `npm run seed` : demo restaurant, tables, menu, owner + counter users (idempotent)
+- `npm run seed:history` : ~90 days of sample bills (`-- --remove` deletes only sample rows)
 - `npm run verify:rls` : prove restaurant isolation with real sessions; must print all PASS
+- `npm run verify:insights` : Insights numbers vs an independent calculation; must print all PASS
 - `npm run test` : unit tests (`src/lib/*.test.ts`); `npm run test:race` : concurrency checks (dev server running)
 
 Lint, typecheck and build must all pass before a session ends.
