@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { isHexColor } from "@/lib/color";
 import { discardUploads } from "@/lib/image-upload";
+import { formatHour } from "@/lib/insights";
 import type { RestaurantSettings } from "@/lib/settings";
 import { saveSettings } from "./actions";
 
@@ -42,7 +43,21 @@ const SWITCHES: { key: SwitchKey; label: string; description: string }[] = [
   { key: "order_notes_enabled", label: "Special request box", description: "Shows an optional note box in the cart." },
 ];
 
-export function SettingsForm({ restaurantId, initial }: { restaurantId: string; initial: Initial }) {
+const SELECT_CLASS =
+  "h-11 w-full rounded-lg border border-input bg-background px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive";
+
+const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
+
+export function SettingsForm({
+  restaurantId,
+  initial,
+  timeZones,
+}: {
+  restaurantId: string;
+  initial: Initial;
+  /** Every IANA zone name, listed on the server so the options match after hydration. */
+  timeZones: string[];
+}) {
   const { pending, run } = useAction();
   const uploaded = useRef<string[]>([]);
 
@@ -61,6 +76,9 @@ export function SettingsForm({ restaurantId, initial }: { restaurantId: string; 
   const [presets, setPresets] = useState(initial.settings.wait_time_presets.map(String));
   const [grace, setGrace] = useState(String(initial.settings.overdue_grace_minutes));
   const [paymentNote, setPaymentNote] = useState(initial.settings.payment_note);
+  const [insightsEnabled, setInsightsEnabled] = useState(initial.settings.insights_enabled);
+  const [timeZone, setTimeZone] = useState(initial.settings.timezone);
+  const [startHour, setStartHour] = useState(initial.settings.business_day_start_hour);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   function submit(event: React.FormEvent) {
@@ -76,6 +94,9 @@ export function SettingsForm({ restaurantId, initial }: { restaurantId: string; 
             overdue_grace_minutes: grace.trim() === "" ? Number.NaN : Number(grace),
             payment_note: paymentNote,
             kitchen_screen_enabled: initial.settings.kitchen_screen_enabled,
+            insights_enabled: insightsEnabled,
+            timezone: timeZone,
+            business_day_start_hour: startHour,
           },
         }),
       {
@@ -297,6 +318,64 @@ export function SettingsForm({ restaurantId, initial }: { restaurantId: string; 
                 Shown to customers with their bill, for example &quot;Pay at your table&quot;. No online payment.
               </p>
               <FieldError message={errors["settings.payment_note"]} />
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Insights</CardTitle>
+          <CardDescription>Your sales reports. The time zone and day start decide which date each sale counts on.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <div className="divide-y">
+            <SwitchRow
+              id="insights_enabled"
+              label="Insights page"
+              description="Shows past sales, best sellers and busy times in the admin panel. Only owners can see it."
+              checked={insightsEnabled}
+              onCheckedChange={setInsightsEnabled}
+            />
+          </div>
+          <div className="grid gap-5 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="time-zone">Time zone</Label>
+              <select
+                id="time-zone"
+                value={timeZone}
+                onChange={(event) => setTimeZone(event.target.value)}
+                className={SELECT_CLASS}
+                aria-invalid={errors["settings.timezone"] ? true : undefined}
+              >
+                {(timeZones.includes(timeZone) ? timeZones : [timeZone, ...timeZones]).map((zone) => (
+                  <option key={zone} value={zone}>
+                    {zone.replaceAll("_", " ")}
+                  </option>
+                ))}
+              </select>
+              <FieldError message={errors["settings.timezone"]} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="day-start">Business day starts at</Label>
+              <select
+                id="day-start"
+                value={startHour}
+                onChange={(event) => setStartHour(Number(event.target.value))}
+                className={SELECT_CLASS}
+                aria-describedby="day-start-help"
+                aria-invalid={errors["settings.business_day_start_hour"] ? true : undefined}
+              >
+                {HOURS.map((hour) => (
+                  <option key={hour} value={hour}>
+                    {hour === 0 ? "12 am (midnight)" : formatHour(hour)}
+                  </option>
+                ))}
+              </select>
+              <p id="day-start-help" className="text-xs text-muted-foreground">
+                Sales before this hour count for the day before. With 5 am, a 1 am order on Saturday counts as Friday night.
+              </p>
+              <FieldError message={errors["settings.business_day_start_hour"]} />
             </div>
           </div>
         </CardContent>

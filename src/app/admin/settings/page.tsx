@@ -5,6 +5,12 @@ import { SettingsForm } from "./settings-form";
 
 const FALLBACK_COLOR = "#171717";
 
+// IANA zone names known to this server's Intl (UTC first).
+function listTimeZones(): string[] {
+  const zones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
+  return ["UTC", ...zones.filter((zone) => zone !== "UTC")];
+}
+
 export default async function AdminSettingsPage() {
   const { restaurant } = await getAdminContext();
 
@@ -23,6 +29,7 @@ export default async function AdminSettingsPage() {
           currency_symbol: restaurant.currency_symbol,
           settings: parseSettings(restaurant.settings),
         }}
+        timeZones={listTimeZones()}
       />
     </div>
   );

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { HEX_COLOR } from "@/lib/color";
+import { canonicalTimeZone, isValidTimeZone } from "@/lib/insights";
 import { settingsSchema } from "@/lib/settings";
 
 // Validation shared by the admin server actions. Messages are written for owners.
@@ -64,6 +65,15 @@ export const settingsFormSchema = settingsSchema.extend({
     .min(0, "Enter a number between 0 and 120.")
     .max(120, "Enter a number between 0 and 120."),
   payment_note: z.string().trim().max(120, "Keep the payment note under 120 characters."),
+  timezone: z
+    .string()
+    .refine(isValidTimeZone, "Choose a time zone from the list.")
+    .transform(canonicalTimeZone),
+  business_day_start_hour: z
+    .number({ error: "Choose the hour your business day starts." })
+    .int("Choose the hour your business day starts.")
+    .min(0, "Choose the hour your business day starts.")
+    .max(23, "Choose the hour your business day starts."),
 });
 
 export const saveSettingsSchema = z.object({
