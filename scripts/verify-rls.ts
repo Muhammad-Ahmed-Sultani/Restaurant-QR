@@ -606,6 +606,80 @@ async function main() {
     const lateClose = await counter.client.rpc("close_visit", { p_visit_id: lateVisit, p_cancel_order_ids: [] });
     record(!lateClose.error, "the new visit can be closed again", lateClose.error?.message ?? "");
   }
+
+  // --- 10. Insights (Phase 5B): owner of the restaurant only --------------------------
+  console.log("\n10. Insights functions");
+  {
+    const to = new Date().toISOString().slice(0, 10);
+    const from = new Date(Date.now() - 1800 * 86_400_000).toISOString().slice(0, 10);
+    const range = { p_from: from, p_to: to };
+    const filters = { ...range, p_status: null, p_item: null, p_ref_kind: null, p_ref_no: null };
+    const demoBill = must(
+      await admin.from("orders").select("visit_id").eq("restaurant_id", demoId).limit(1).maybeSingle(),
+      "Read a demo bill",
+    ) as Row | null;
+    const billId = String(demoBill?.visit_id);
+    const calls: [string, Row][] = [
+      ["insights_summary", range],
+      ["insights_report", { ...range, p_group: "month" }],
+      ["insights_bills", { ...filters, p_sort: "time_desc", p_page: 1, p_page_size: 20 }],
+      ["insights_bill", { p_visit_id: billId }],
+      ["insights_export", filters],
+      ["insights_bill_rows", range],
+      ["insights_filtered_bills", filters],
+      ["insights_scope", {}],
+    ];
+
+    for (const [who, client] of [
+      ["anon", anon],
+      ["demo counter", counter.client],
+    ] as const) {
+      for (const [fn, args] of calls) {
+        const { error } = await client.rpc(fn, args);
+        record(error?.code === "42501", `${who} cannot call ${fn}`, error?.code ?? "called!");
+      }
+    }
+
+    const ownerSummary = await owner.client.rpc("insights_summary", range);
+    const ownerBill = await owner.client.rpc("insights_bill", { p_visit_id: billId });
+    record(
+      !ownerSummary.error && Number((ownerSummary.data as Row).orders) > 0 && (ownerBill.data as Row | null)?.visit_id === billId,
+      "demo owner sees demo sales and can open a demo bill",
+      ownerSummary.error?.message ?? ownerBill.error?.message ?? "",
+    );
+
+    const otherSummary = await other.client.rpc("insights_summary", range);
+    const otherBills = await other.client.rpc("insights_bills", { ...filters, p_sort: "time_desc", p_page: 1, p_page_size: 100 });
+    const otherBill = await other.client.rpc("insights_bill", { p_visit_id: billId });
+    const otherExport = await other.client.rpc("insights_export", filters);
+    const otherReport = await other.client.rpc("insights_report", { ...range, p_group: "month" });
+    const otherItems = ((otherReport.data as Row | null)?.items ?? []) as Row[];
+    record(
+      !otherSummary.error &&
+        Number((otherSummary.data as Row).sales) === 0 &&
+        Number((otherSummary.data as Row).orders) === 0 &&
+        Number((otherBills.data as Row).total) === 0 &&
+        otherBill.data === null &&
+        (otherExport.data as Row[]).length === 0 &&
+        otherItems.length === 0,
+      "second owner sees none of the demo restaurant's sales, bills, lines or items",
+      otherSummary.error?.message ?? "",
+    );
+
+    // Switching Insights off (on the temporary restaurant) makes every call refuse.
+    must(await admin.from("restaurants").update({ settings: { insights_enabled: false } }).eq("id", otherId), "Switch off");
+    const off = await other.client.rpc("insights_summary", range);
+    record(off.error?.message === "insights_disabled", "Insights switched off: the functions refuse", off.error?.message ?? "answered!");
+
+    for (const [who, client] of [
+      ["anon", anon],
+      ["demo counter", counter.client],
+      ["demo owner", owner.client],
+    ] as const) {
+      const { data, error } = await client.from("reference_counters").select("*");
+      record(error !== null || (data ?? []).length === 0, `${who} cannot read reference_counters`, error?.code ?? `${(data ?? []).length} rows`);
+    }
+  }
 }
 
 async function runCleanup() {

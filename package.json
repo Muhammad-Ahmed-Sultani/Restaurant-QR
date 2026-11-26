@@ -11,7 +11,9 @@
     "db:push": "node --env-file=.env.local --import tsx scripts/db.ts push",
     "db:types": "node --env-file=.env.local --import tsx scripts/db.ts types",
     "seed": "node --env-file=.env.local --import tsx scripts/seed.ts",
+    "seed:history": "node --env-file=.env.local --import tsx scripts/seed-history.ts",
     "verify:rls": "node --env-file=.env.local --import tsx scripts/verify-rls.ts",
+    "verify:insights": "node --env-file=.env.local --import tsx scripts/verify-insights.ts",
     "test": "node --import tsx --test src/lib/*.test.ts",
     "test:race": "node --env-file=.env.local --import tsx scripts/race-test.ts"
   },

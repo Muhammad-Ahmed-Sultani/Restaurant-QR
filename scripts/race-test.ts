@@ -1,4 +1,5 @@
-// Concurrency checks for the counter (Phase 4) and chat / requests (Phase 5).
+// Concurrency checks for the counter (Phase 4), chat / requests (Phase 5) and
+// order reference numbers (Phase 5B).
 // Needs the dev server running (customer orders, cancels, messages and
 // requests go through the real customer API).
 //   npm run dev        (in another terminal)
@@ -506,6 +507,30 @@ async function main() {
         "a close that starts during a reply waits for it: the reply is saved before the close",
         `waited ${secs(waited2)}`,
       );
+    }
+
+    // --- 8. Reference numbers for orders placed at the same moment (Insights) ------
+    console.log(`\n8. Reference numbers for orders placed at the same moment (${ROUNDS * 2} orders at once)`);
+    {
+      await closeOpenVisit();
+      const ids = await Promise.all(Array.from({ length: ROUNDS * 2 }, () => placeOrder()));
+      const { data: rows } = await admin.from("orders").select("id, ref_no, visit_id").in("id", ids);
+      const refs = (rows ?? []).map((r) => r.ref_no);
+      const sorted = [...refs].sort((a, b) => a - b);
+      const consecutive = sorted.every((n, i) => i === 0 || n === sorted[i - 1] + 1);
+      const visits = new Set((rows ?? []).map((r) => r.visit_id));
+      const { data: bill } = await admin.from("visits").select("ref_no").in("id", [...visits]);
+      record(
+        refs.length === ids.length && new Set(refs).size === ids.length && consecutive,
+        "every order gets its own reference number, none skipped",
+        `${refs.length} orders, O-${sorted[0]} to O-${sorted[sorted.length - 1]}`,
+      );
+      record(
+        visits.size === 1 && (bill ?? []).length === 1 && Number.isInteger(bill?.[0]?.ref_no),
+        "they share one bill, which has its own reference number",
+        bill?.[0] ? `B-${bill[0].ref_no}` : "",
+      );
+      await closeOpenVisit();
     }
   } finally {
     await cleanup();
