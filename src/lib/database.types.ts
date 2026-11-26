@@ -212,8 +212,10 @@ export type Database = {
           cancelled_by: string | null
           created_at: string
           id: string
+          is_sample: boolean
           note: string | null
           ready_at: string | null
+          ref_no: number
           restaurant_id: string
           served_at: string | null
           status: string
@@ -226,8 +228,10 @@ export type Database = {
           cancelled_by?: string | null
           created_at?: string
           id?: string
+          is_sample?: boolean
           note?: string | null
           ready_at?: string | null
+          ref_no: number
           restaurant_id: string
           served_at?: string | null
           status?: string
@@ -240,8 +244,10 @@ export type Database = {
           cancelled_by?: string | null
           created_at?: string
           id?: string
+          is_sample?: boolean
           note?: string | null
           ready_at?: string | null
+          ref_no?: number
           restaurant_id?: string
           served_at?: string | null
           status?: string
@@ -270,6 +276,35 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "visits"
             referencedColumns: ["id", "restaurant_id"]
+          },
+        ]
+      }
+      reference_counters: {
+        Row: {
+          created_at: string
+          kind: string
+          last_value: number
+          restaurant_id: string
+        }
+        Insert: {
+          created_at?: string
+          kind: string
+          last_value?: number
+          restaurant_id: string
+        }
+        Update: {
+          created_at?: string
+          kind?: string
+          last_value?: number
+          restaurant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "reference_counters_restaurant_id_fkey"
+            columns: ["restaurant_id"]
+            isOneToOne: false
+            referencedRelation: "restaurants"
+            referencedColumns: ["id"]
           },
         ]
       }
@@ -433,7 +468,9 @@ export type Database = {
           closed_at: string | null
           created_at: string
           id: string
+          is_sample: boolean
           opened_at: string
+          ref_no: number
           restaurant_id: string
           status: string
           table_id: string
@@ -442,7 +479,9 @@ export type Database = {
           closed_at?: string | null
           created_at?: string
           id?: string
+          is_sample?: boolean
           opened_at?: string
+          ref_no: number
           restaurant_id: string
           status?: string
           table_id: string
@@ -451,7 +490,9 @@ export type Database = {
           closed_at?: string | null
           created_at?: string
           id?: string
+          is_sample?: boolean
           opened_at?: string
+          ref_no?: number
           restaurant_id?: string
           status?: string
           table_id?: string
@@ -490,6 +531,101 @@ export type Database = {
       }
       customer_send_message: {
         Args: { p_body: string; p_table_id: string }
+        Returns: Json
+      }
+      insights_bill: { Args: { p_visit_id: string }; Returns: Json }
+      insights_bill_rows: {
+        Args: { p_from: string; p_to: string }
+        Returns: {
+          bill_status: string
+          business_date: string
+          cancelled_orders: number
+          cancelled_value: number
+          first_at: string
+          is_sample: boolean
+          open_orders: number
+          ref_no: number
+          rejected_orders: number
+          rejected_value: number
+          sales: number
+          served_items: number
+          served_orders: number
+          total_orders: number
+          visit_id: string
+          visit_status: string
+        }[]
+      }
+      insights_bills: {
+        Args: {
+          p_from: string
+          p_item: string
+          p_page: number
+          p_page_size: number
+          p_ref_kind: string
+          p_ref_no: number
+          p_sort: string
+          p_status: string
+          p_to: string
+        }
+        Returns: Json
+      }
+      insights_business_date: {
+        Args: { p_at: string; p_start_hour: number; p_time_zone: string }
+        Returns: string
+      }
+      insights_export: {
+        Args: {
+          p_from: string
+          p_item: string
+          p_ref_kind: string
+          p_ref_no: number
+          p_status: string
+          p_to: string
+        }
+        Returns: Json
+      }
+      insights_filtered_bills: {
+        Args: {
+          p_from: string
+          p_item: string
+          p_ref_kind: string
+          p_ref_no: number
+          p_status: string
+          p_to: string
+        }
+        Returns: {
+          bill_status: string
+          business_date: string
+          cancelled_orders: number
+          cancelled_value: number
+          first_at: string
+          is_sample: boolean
+          open_orders: number
+          ref_no: number
+          rejected_orders: number
+          rejected_value: number
+          sales: number
+          served_items: number
+          served_orders: number
+          total_orders: number
+          visit_id: string
+          visit_status: string
+        }[]
+      }
+      insights_report: {
+        Args: { p_from: string; p_group: string; p_to: string }
+        Returns: Json
+      }
+      insights_scope: {
+        Args: { p_from?: string; p_to?: string }
+        Returns: {
+          restaurant_id: string
+          start_hour: number
+          time_zone: string
+        }[]
+      }
+      insights_summary: {
+        Args: { p_from: string; p_to: string }
         Returns: Json
       }
       lock_open_visit: {
