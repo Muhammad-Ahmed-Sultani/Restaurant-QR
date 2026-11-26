@@ -7,12 +7,14 @@ import { MobileNav } from "@/components/admin/mobile-nav";
 import { Button } from "@/components/ui/button";
 import { getAdminContext } from "@/lib/admin-context";
 import { isHexColor, readableForeground } from "@/lib/color";
+import { parseSettings } from "@/lib/settings";
 
 // The admin shell: sidebar on desktop, top bar with a menu on phones. Name,
 // logo and colour come from the restaurant row. Reads the session, so it must
 // render inside <Suspense> (see layout.tsx).
 export async function AdminFrame({ children }: { children: ReactNode }) {
   const { staff, restaurant } = await getAdminContext();
+  const { insights_enabled: insightsEnabled } = parseSettings(restaurant.settings);
 
   // The brand colour drives buttons, active links and focus accents.
   const color = restaurant.primary_color && isHexColor(restaurant.primary_color) ? restaurant.primary_color : null;
@@ -54,10 +56,10 @@ export async function AdminFrame({ children }: { children: ReactNode }) {
     <div style={brandStyle} className="min-h-screen bg-muted/30 print:bg-white">
       <aside className="fixed inset-y-0 left-0 hidden w-64 flex-col gap-6 border-r bg-background p-4 lg:flex print:hidden">
         <div className="px-1 pt-1">{brand}</div>
-        <AdminNav />
+        <AdminNav insightsEnabled={insightsEnabled} />
         <div className="mt-auto border-t pt-4">{userBlock}</div>
       </aside>
-      <MobileNav brand={brand} footer={userBlock} />
+      <MobileNav brand={brand} footer={userBlock} insightsEnabled={insightsEnabled} />
       <main className="lg:pl-64 print:pl-0">
         <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 lg:py-8 print:max-w-none print:p-0">{children}</div>
       </main>

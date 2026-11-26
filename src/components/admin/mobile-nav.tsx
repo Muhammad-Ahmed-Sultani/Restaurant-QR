@@ -8,7 +8,15 @@ import { AdminNav } from "@/components/admin/admin-nav";
 
 // Top bar (phones and tablets): brand on the left, menu button on the right.
 // `footer` is the signed-in user + logout, rendered on the server.
-export function MobileNav({ brand, footer }: { brand: ReactNode; footer: ReactNode }) {
+export function MobileNav({
+  brand,
+  footer,
+  insightsEnabled,
+}: {
+  brand: ReactNode;
+  footer: ReactNode;
+  insightsEnabled: boolean;
+}) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -25,7 +33,7 @@ export function MobileNav({ brand, footer }: { brand: ReactNode; footer: ReactNo
             <SheetDescription className="sr-only">Admin navigation</SheetDescription>
           </SheetHeader>
           <div className="px-4">
-            <AdminNav onNavigate={() => setOpen(false)} />
+            <AdminNav onNavigate={() => setOpen(false)} insightsEnabled={insightsEnabled} />
           </div>
           <div className="mt-auto border-t p-4">{footer}</div>
         </SheetContent>

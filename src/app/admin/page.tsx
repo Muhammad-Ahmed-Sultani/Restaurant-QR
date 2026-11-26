@@ -1,8 +1,9 @@
 import Link from "next/link";
-import { ArrowRight, Printer, QrCode, Settings, Tags, UtensilsCrossed, type LucideIcon } from "lucide-react";
+import { ArrowRight, ChartColumn, Printer, QrCode, Settings, Tags, UtensilsCrossed, type LucideIcon } from "lucide-react";
 import { PageHeader } from "@/components/admin/page-header";
 import { Card, CardContent } from "@/components/ui/card";
 import { getAdminContext } from "@/lib/admin-context";
+import { parseSettings } from "@/lib/settings";
 
 export default async function AdminDashboardPage() {
   const { supabase, restaurant, staff } = await getAdminContext();
@@ -20,6 +21,9 @@ export default async function AdminDashboardPage() {
   ];
 
   const links: { title: string; description: string; href: string; icon: LucideIcon }[] = [
+    ...(parseSettings(restaurant.settings).insights_enabled
+      ? [{ title: "See your sales", description: "Best sellers, busy times and every bill.", href: "/admin/insights", icon: ChartColumn }]
+      : []),
     { title: "Edit the menu", description: "Categories, items, prices and photos.", href: "/admin/menu", icon: UtensilsCrossed },
     { title: "Manage tables", description: "Add tables and regenerate QR codes.", href: "/admin/tables", icon: QrCode },
     { title: "Print QR sheet", description: "A4 sheet with one card per table.", href: "/admin/tables/print", icon: Printer },
