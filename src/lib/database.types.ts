@@ -465,6 +465,8 @@ export type Database = {
       }
       visits: {
         Row: {
+          bill_printed_at: string | null
+          bill_token: string | null
           closed_at: string | null
           created_at: string
           id: string
@@ -476,6 +478,8 @@ export type Database = {
           table_id: string
         }
         Insert: {
+          bill_printed_at?: string | null
+          bill_token?: string | null
           closed_at?: string | null
           created_at?: string
           id?: string
@@ -487,6 +491,8 @@ export type Database = {
           table_id: string
         }
         Update: {
+          bill_printed_at?: string | null
+          bill_token?: string | null
           closed_at?: string | null
           created_at?: string
           id?: string
@@ -519,8 +525,13 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      bill_snapshot: { Args: { p_visit_id: string }; Returns: Json }
       close_visit: {
         Args: { p_cancel_order_ids?: string[]; p_visit_id: string }
+        Returns: Json
+      }
+      close_visit_billed: {
+        Args: { p_bill_order_ids: string[]; p_visit_id: string }
         Returns: Json
       }
       current_restaurant_id: { Args: never; Returns: string }
@@ -635,6 +646,10 @@ export type Database = {
       place_order: {
         Args: { p_items: Json; p_note: string; p_table_id: string }
         Returns: string
+      }
+      prepare_bill: {
+        Args: { p_token: string; p_unserved_ids?: string[]; p_visit_id: string }
+        Returns: Json
       }
     }
     Enums: {
