@@ -5,3 +5,9 @@ import { randomBytes } from "node:crypto";
 export function generateQrToken(): string {
   return randomBytes(12).toString("base64url");
 }
+
+// Key of a digital bill page /b/{token} (SRS C-13): 24 random bytes -> 32
+// base64url characters. Not derived from the bill number or the table QR.
+export function generateBillToken(): string {
+  return randomBytes(24).toString("base64url");
+}

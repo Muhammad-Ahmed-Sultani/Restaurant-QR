@@ -9,6 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { LINK_KINDS, LINK_LABEL, linkError, type LinkKind, type LinkSettings } from "@/lib/bill";
 import { formatHour } from "@/lib/insights";
 import type { RestaurantSettings } from "@/lib/settings";
 import { saveSettings } from "./actions";
@@ -43,6 +44,15 @@ const SELECT_CLASS =
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
 
+// What each digital-bill button is for, and an example of the link to paste.
+const LINK_HELP: Record<LinkKind, { description: string; placeholder: string }> = {
+  google_review: { description: "Opens your Google review page. Shown first, as the main button.", placeholder: "https://g.page/r/your-place/review" },
+  instagram: { description: "Your Instagram profile.", placeholder: "https://instagram.com/yourplace" },
+  tiktok: { description: "Your TikTok profile.", placeholder: "https://tiktok.com/@yourplace" },
+  facebook: { description: "Your Facebook page.", placeholder: "https://facebook.com/yourplace" },
+  website: { description: "Your own website.", placeholder: "https://yourplace.com" },
+};
+
 export function SettingsForm({
   initial,
   timeZones,
@@ -69,7 +79,25 @@ export function SettingsForm({
   const [insightsEnabled, setInsightsEnabled] = useState(initial.settings.insights_enabled);
   const [timeZone, setTimeZone] = useState(initial.settings.timezone);
   const [startHour, setStartHour] = useState(initial.settings.business_day_start_hour);
+  const [address, setAddress] = useState(initial.settings.address);
+  const [phone, setPhone] = useState(initial.settings.phone);
+  const [links, setLinks] = useState<LinkSettings>(initial.settings.links);
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  function setLink(kind: LinkKind, patch: Partial<LinkSettings[LinkKind]>) {
+    setLinks((current) => ({ ...current, [kind]: { ...current[kind], ...patch } }));
+  }
+
+  // Checked when the owner leaves the box, so a mistake shows before saving.
+  function checkLink(kind: LinkKind) {
+    const message = linkError(links[kind].url);
+    setErrors((current) => {
+      const next = { ...current };
+      if (message) next[`settings.links.${kind}`] = message;
+      else delete next[`settings.links.${kind}`];
+      return next;
+    });
+  }
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -87,6 +115,11 @@ export function SettingsForm({
             insights_enabled: insightsEnabled,
             timezone: timeZone,
             business_day_start_hour: startHour,
+            address,
+            phone,
+            links: Object.fromEntries(
+              LINK_KINDS.map((kind) => [kind, { url: links[kind].url.trim(), enabled: links[kind].enabled }]),
+            ),
           },
         }),
       {
@@ -137,6 +170,40 @@ export function SettingsForm({
               />
               <FieldError id="currency-error" message={errors["branding.currency_symbol"]} />
             </div>
+            <div className="space-y-2">
+              <Label htmlFor="restaurant-phone">Phone (optional)</Label>
+              <Input
+                id="restaurant-phone"
+                type="tel"
+                value={phone}
+                onChange={(event) => setPhone(event.target.value)}
+                maxLength={40}
+                className="h-11"
+                aria-invalid={errors["settings.phone"] ? true : undefined}
+                aria-describedby="restaurant-phone-help"
+              />
+              <p id="restaurant-phone-help" className="text-xs text-muted-foreground">
+                Printed on the bill when filled.
+              </p>
+              <FieldError message={errors["settings.phone"]} />
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="restaurant-address">Address (optional)</Label>
+            <Input
+              id="restaurant-address"
+              value={address}
+              onChange={(event) => setAddress(event.target.value)}
+              maxLength={200}
+              className="h-11"
+              aria-invalid={errors["settings.address"] ? true : undefined}
+              aria-describedby="restaurant-address-help"
+            />
+            <p id="restaurant-address-help" className="text-xs text-muted-foreground">
+              Printed on the bill when filled, for example &quot;12 Mall Road, Lahore&quot;.
+            </p>
+            <FieldError message={errors["settings.address"]} />
           </div>
         </CardContent>
       </Card>
@@ -262,6 +329,54 @@ export function SettingsForm({
               <FieldError message={errors["settings.payment_note"]} />
             </div>
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Reviews and social links</CardTitle>
+          <CardDescription>
+            Buttons under the customer&apos;s digital bill. A button shows only when its switch is on and its link is filled.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="divide-y">
+          {LINK_KINDS.map((kind) => {
+            const error = errors[`settings.links.${kind}`];
+            const id = `link-${kind}`;
+            return (
+              <div key={kind} className="space-y-2.5 py-4 first:pt-0 last:pb-0">
+                <SwitchRow
+                  id={`${id}-enabled`}
+                  label={LINK_LABEL[kind]}
+                  description={LINK_HELP[kind].description}
+                  checked={links[kind].enabled}
+                  onCheckedChange={(enabled) => setLink(kind, { enabled })}
+                />
+                <div className="space-y-1.5">
+                  <Label htmlFor={id} className="sr-only">
+                    {LINK_LABEL[kind]} link
+                  </Label>
+                  <Input
+                    id={id}
+                    type="url"
+                    inputMode="url"
+                    value={links[kind].url}
+                    onChange={(event) => setLink(kind, { url: event.target.value })}
+                    onBlur={() => checkLink(kind)}
+                    placeholder={LINK_HELP[kind].placeholder}
+                    maxLength={500}
+                    className="h-11"
+                    aria-invalid={error ? true : undefined}
+                    aria-describedby={error ? `${id}-error` : undefined}
+                  />
+                  <FieldError id={`${id}-error`} message={error} />
+                  {!error && links[kind].enabled && links[kind].url.trim() === "" && (
+                    <p className="text-xs text-muted-foreground">Add a link to show this button.</p>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </CardContent>
       </Card>
 

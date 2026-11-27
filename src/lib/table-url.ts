@@ -9,3 +9,8 @@ export function customerUrl(token: string): string {
 export function compareLabels(a: string, b: string): number {
   return a.localeCompare(b, "en", { numeric: true, sensitivity: "base" });
 }
+
+// The digital bill a receipt's QR code opens: {NEXT_PUBLIC_APP_URL}/b/{token}.
+export function billUrl(token: string): string {
+  return `${getPublicEnv().NEXT_PUBLIC_APP_URL.replace(/\/+$/, "")}/b/${token}`;
+}

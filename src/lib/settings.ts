@@ -1,5 +1,10 @@
 import { z } from "zod";
+import { LINK_KINDS, type LinkKind } from "@/lib/bill";
 import { isValidTimeZone } from "@/lib/insights";
+
+// One review/social button of the digital bill: off and empty by default.
+const linkSetting = z.object({ url: z.string().max(500).default(""), enabled: z.boolean().default(false) });
+const linkDefaults = () => ({ url: "", enabled: false });
 
 // Per-restaurant feature switches stored in restaurants.settings (SRS section 6).
 // Adding a switch = add a key with a default here. No database migration needed.
@@ -19,6 +24,14 @@ export const settingsSchema = z.object({
   timezone: z.string().refine(isValidTimeZone).default("Asia/Karachi"),
   business_day_start_hour: z.number().int().min(0).max(23).default(5),
   insights_enabled: z.boolean().default(true),
+  // Printed on the receipt when filled (K-11).
+  address: z.string().max(200).default(""),
+  phone: z.string().max(40).default(""),
+  // Buttons under the digital bill (C-13). A button shows only when its switch
+  // is on and its link is a valid http(s) address (visibleLinks in src/lib/bill.ts).
+  links: z
+    .object(Object.fromEntries(LINK_KINDS.map((kind) => [kind, linkSetting.default(linkDefaults)])) as Record<LinkKind, ReturnType<typeof linkSetting.default>>)
+    .default(() => Object.fromEntries(LINK_KINDS.map((kind) => [kind, linkDefaults()])) as Record<LinkKind, { url: string; enabled: boolean }>),
 });
 
 export type RestaurantSettings = z.infer<typeof settingsSchema>;

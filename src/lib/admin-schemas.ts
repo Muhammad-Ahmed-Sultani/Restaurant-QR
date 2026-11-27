@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LINK_ERROR, LINK_KINDS, isWebLink, type LinkKind } from "@/lib/bill";
 import { canonicalTimeZone, isValidTimeZone } from "@/lib/insights";
 import { settingsSchema } from "@/lib/settings";
 
@@ -53,6 +54,16 @@ const presetNumber = z
   .min(1, "Wait times must be between 1 and 240 minutes.")
   .max(240, "Wait times must be between 1 and 240 minutes.");
 
+// A review/social link: empty (no button) or a full http(s) address.
+const linkFormSchema = z.object({
+  url: z
+    .string()
+    .trim()
+    .max(500, "Keep the link under 500 characters.")
+    .refine((value) => value === "" || isWebLink(value), LINK_ERROR),
+  enabled: z.boolean(),
+});
+
 export const settingsFormSchema = settingsSchema.extend({
   wait_time_presets: z
     .array(presetNumber)
@@ -73,6 +84,9 @@ export const settingsFormSchema = settingsSchema.extend({
     .int("Choose the hour your business day starts.")
     .min(0, "Choose the hour your business day starts.")
     .max(23, "Choose the hour your business day starts."),
+  address: z.string().trim().max(200, "Keep the address under 200 characters."),
+  phone: z.string().trim().max(40, "Keep the phone number under 40 characters."),
+  links: z.object(Object.fromEntries(LINK_KINDS.map((kind) => [kind, linkFormSchema])) as Record<LinkKind, typeof linkFormSchema>),
 });
 
 export const saveSettingsSchema = z.object({
@@ -89,12 +103,14 @@ export const saveSettingsSchema = z.object({
 export type SaveSettingsInput = z.input<typeof saveSettingsSchema>;
 
 // First message per field. Keys are "name" for flat inputs and "branding.name" /
-// "settings.payment_note" for the settings form.
+// "settings.payment_note" for the settings form; links are one level deeper
+// ("settings.links.instagram").
 export function collectFieldErrors(error: z.ZodError): Record<string, string> {
   const out: Record<string, string> = {};
   for (const issue of error.issues) {
     const nested = issue.path[0] === "branding" || issue.path[0] === "settings";
-    const key = issue.path.slice(0, nested ? 2 : 1).join(".");
+    const depth = nested ? (issue.path[1] === "links" ? 3 : 2) : 1;
+    const key = issue.path.slice(0, depth).join(".");
     if (!(key in out)) out[key] = issue.message;
   }
   return out;
