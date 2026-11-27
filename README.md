@@ -35,7 +35,7 @@ npm run verify:rls   # must end with "All RLS checks passed."
 | `npm run seed:history` | About 90 days of closed **sample** bills for the demo restaurant, for pitches (Insights). Adds nothing if sample data exists; `npm run seed:history -- --remove` deletes only sample rows |
 | `npm run verify:rls` | Proves restaurant isolation with real user sessions (including the Insights functions), then cleans up |
 | `npm run verify:insights` | Recomputes sales, bills, orders, items, charts and CSV lines from raw rows in TypeScript and compares them with the Insights functions for six date ranges; checks orders at 00:30, 04:59:59, 05:00 and past midnight on temporary records, then removes them |
-| `npm run test` | Unit tests (`node:test` through tsx): customer order status, counter board logic, chat and request logic, Insights dates, ranges, bill totals and CSV |
+| `npm run test` | Unit tests (`node:test` through tsx): brand colour contrast, customer order status, counter board logic, chat and request logic, Insights dates, ranges, bill totals and CSV |
 | `npm run test:race` | Concurrency checks against the real database (needs `npm run dev` running): accept vs customer cancel, double +5 min, order vs Close table, ten identical waiter/bill taps, message/request/staff reply vs Close table, 24 orders at the same moment get distinct reference numbers. Cleans up after itself |
 
 All scripts load `.env.local` themselves. `db:push` and `db:types` use the Supabase Management API with `SUPABASE_ACCESS_TOKEN`; applied migrations are recorded in `supabase_migrations.schema_migrations`, the same table the Supabase CLI uses.
@@ -62,15 +62,15 @@ Log in as `owner@demo.test` and open `/admin`. The sidebar (a menu button on pho
 | Menu `/admin/menu` | Add, rename, hide, reorder and delete categories; add, edit, reorder and delete items; photo upload; **Out of stock** switch (saves instantly) |
 | Tables `/admin/tables` | Add a table by label, see its QR and customer link (Copy button), activate or deactivate, regenerate the QR token, delete |
 | Print QR `/admin/tables/print` | A4 sheet, 2 x 3 cards per page, one per **active** table. Click Print; choose A4 and turn off headers and footers |
-| Settings `/admin/settings` | Name, logo, colour, currency symbol, every feature switch, wait-time presets, grace minutes, payment note; Insights switch, time zone and the hour the business day starts |
+| Settings `/admin/settings` | Name, currency symbol, every feature switch, wait-time presets, grace minutes, payment note; Insights switch, time zone and the hour the business day starts. Logo and colours are not here: see **Brands** |
 
 Notes:
 
 - All admin reads and writes use the logged-in staff client and server actions with zod validation, so RLS stays in force. The service-role key is not used under `/admin`.
 - A category with items, or a table with visit history, cannot be deleted. Hide or deactivate it instead.
 - Regenerating a table's token invalidates the printed QR code. Reprint that card.
-- Photos and the logo are shrunk in the browser to at most 1200 px wide (600 px for the logo) and stored in `menu-images/{restaurant_id}/`. JPG, PNG or WebP, up to 5 MB.
-- The brand colour, name and logo come from the restaurant row and also style the admin panel.
+- Photos are shrunk in the browser to at most 1200 px wide and stored in `menu-images/{restaurant_id}/`. JPG, PNG or WebP, up to 5 MB. The menu shows them as square crops.
+- The name comes from the restaurant row; logo and colour come from the restaurant's brand (see **Brands**) and also style the admin panel.
 
 ## Customer app (`/t/{token}`)
 
@@ -80,9 +80,9 @@ Try it:
 
 1. `npm run seed` and copy a customer URL it prints, for example `http://localhost:3000/t/...` for T1.
 2. Open it on a phone, or in a desktop browser with the device toolbar at about 390 px wide. (To test from a real phone, set `NEXT_PUBLIC_APP_URL` to your computer's LAN address and open that.)
-3. Add dishes, adjust quantities, open the cart, add a special request and tap **Place order**. The Orders tab shows "Order received ✅ Waiting for confirmation".
+3. Add dishes, adjust quantities, tap **View your order**, add a special request and tap **Place order**. A confirmation shows for a few seconds and **Your orders** shows "Order received ✅ Waiting for confirmation".
 4. Open `/counter` in another window (see below), accept the order and watch the customer screen update on its own.
-5. Open the **Chat** tab and send a message; reply from the counter. Tap **Waiter** or **Bill** in the bottom bar: "A waiter is on the way" shows until the counter taps **Seen**.
+5. Tap the round chat button (bottom left) and send a message; reply from the counter and watch the red unread badge. Tap **Call waiter**: "A waiter is on the way" shows for about five seconds and the button says **Waiter coming** until the counter taps **Seen**. Tap **Request bill**: a sheet shows the table total and payment note; **Confirm, bring the bill** sends it.
 
 How it works:
 
@@ -90,13 +90,27 @@ How it works:
 - All customer data goes through `/api/t/[token]/...` (`menu`, `orders`, `orders/[orderId]/cancel`). These routes use the service role, resolve the token to one table and restaurant, and scope every query to them. Responses are `Cache-Control: no-store`. An unknown or inactive token gives a generic 404.
 - Orders are written only by the database function `place_order()` (migration `20261125120000_place_order.sql`). It reads names and prices from `menu_items`, rejects the whole order if any item is unavailable or from another restaurant, creates the table's visit on the first order, and computes the total. The browser never sends prices.
 - The cart lives in `localStorage` under `cart:{token}`. On load it is checked against the current menu; anything no longer available is removed with a message.
-- Status text and countdown are derived on the phone from `accepted_at`, `ready_at` and server time (`src/lib/order-status.ts`, SRS 9.3). The Orders tab polls every 5 seconds, refetches when the page becomes visible again, and also refetches immediately on the Realtime broadcast `refresh` on channel `table:{token}`, which the server sends after an order or a cancel.
-- Chat (C-10): `GET/POST /api/t/[token]/messages` and `POST .../messages/read`. Messages are 1 to 500 characters after trimming, shared by everyone at the table ("You" vs the restaurant's name, with times). The Chat tab shows a red unread badge for replies nobody at the table has opened; opening the chat marks them read. Enter sends; a failed send keeps the text and says why; a double tap sends once. The draft survives switching tabs. The bottom bar moves above the iOS keyboard (`visualViewport`); on Android the viewport meta `interactive-widget=resizes-content` does the same.
-- Waiter and bill (C-11): two buttons at the right of the bottom bar, reachable from every tab without covering the cart button or the chat input. `POST /api/t/[token]/requests` is idempotent while a request is open (the database allows one open request of each type per visit), so repeated taps create nothing new. "A waiter is on the way" / "Your bill is on the way" stays until the counter marks it seen.
+- Status text and countdown are derived on the phone from `accepted_at`, `ready_at` and server time (`src/lib/order-status.ts`, SRS 9.3). The orders poll every 5 seconds, refetches when the page becomes visible again, and also refetches immediately on the Realtime broadcast `refresh` on channel `table:{token}`, which the server sends after an order or a cancel.
+- Layout: restaurant header, a sticky **Menu / Your orders** switch (with the category bar under it on the menu), and a fixed bottom bar with the cart bar (when the cart has items) above **Call waiter** and **Request bill**. The page keeps room for that bar, so it never covers dishes or totals. Add buttons are always in the right-hand column.
+- Chat (C-10): `GET/POST /api/t/[token]/messages` and `POST .../messages/read`. Messages are 1 to 500 characters after trimming, shared by everyone at the table ("You" vs the restaurant's name, with times). A round floating button at the bottom left (the left edge has no Add buttons or totals) shows a red unread badge; it opens a full-screen chat over the page, and closing it (X, Escape or the phone's Back button) returns to exactly where the diner was. Opening the chat marks replies read. Enter sends; a failed send keeps the text and says why; a double tap sends once. The draft survives closing the chat. The chat input moves above the iOS keyboard (`visualViewport`); on Android the viewport meta `interactive-widget=resizes-content` does the same.
+- Waiter and bill (C-11): `POST /api/t/[token]/requests` is idempotent while a request is open (the database allows one open request of each type per visit), so repeated taps create nothing new. After a request a confirmation card at the top leaves by itself after five seconds; the button keeps "Waiter coming" / "Bill coming" until the counter marks it seen. Request bill asks first in a sheet with the running total and payment note; with nothing to pay it says so and sends nothing.
 - A first message or request creates the table's visit, exactly like a first order, through `customer_send_message()` and `customer_request_service()` (migration `20261125140000_chat_and_requests.sql`).
 - One Realtime subscription per page (`use-table-channel.ts`) refetches orders, chat and requests on the "refresh" broadcast; each also polls every 5 seconds.
-- Switches: the special-request box only appears if `order_notes_enabled`; Cancel only appears on pending orders if `customer_can_cancel_order`; the Chat tab only with `chat_enabled`; Waiter and Bill only with `call_waiter_enabled` / `request_bill_enabled`. Switch changes reach an open page within 5 seconds. The API enforces all of them (403).
-- The brand colour, logo, name and currency symbol come from the restaurant row. Without a colour, a neutral green is used.
+- Switches: the special-request box only appears if `order_notes_enabled`; Cancel only appears on pending orders if `customer_can_cancel_order`; the chat button only with `chat_enabled`; Call waiter and Request bill only with `call_waiter_enabled` / `request_bill_enabled`. Switch changes reach an open page within 5 seconds. The API enforces all of them (403).
+- Name and currency symbol come from the restaurant row; logo, colours and fonts from its brand folder (see **Brands**). Motion is subtle and switched off when the phone asks for reduced motion.
+
+## Brands
+
+Each restaurant's logo, colours and fonts are set by us in code, not by the owner. They live in `src/brands/`, one folder per restaurant, chosen by the restaurant's `slug`. A restaurant without a folder gets the neutral default (`src/brands/default`: graphite, no logo, Geist). The customer pages, counter, admin panel and printed QR sheet all read the brand through `brandView(slug)` in `src/brands/index.ts`; components contain no restaurant-specific values.
+
+Add a brand for a new restaurant:
+
+1. Find its slug (`restaurants.slug`, for example `demo`).
+2. Create `src/brands/<slug>/index.ts` and put the logo next to it (`logo.svg`, or a square PNG of at least 256 px). Copy `src/brands/demo/index.ts` as a start: set `primary` to the brand colour (`#rrggbb`) and, if wanted, a font from `next/font/google` with `variable: "--font-brand-display"` (headings, prices) or `"--font-brand-body"` (everything else) and `preload: false`.
+3. Add it to the `BRANDS` list in `src/brands/index.ts` under its slug.
+4. Open `/t/<token>` for one of its tables and check the menu, cart, orders and chat. Any colour works: text on and around it is darkened or switched to black or white automatically (`src/lib/brand-theme.ts`, tested in `brand-theme.test.ts`).
+
+The old `logo_url` and `primary_color` columns stay in the database but are not used.
 
 ## Counter dashboard (`/counter`)
 
@@ -188,7 +202,8 @@ CLAUDE.md                   Instructions for AI coding sessions
 src/app/page.tsx            Developer index linking to every route
 src/app/t/[token]/          Customer app page (server-rendered first view)
 src/app/api/t/[token]/      Customer API: menu, orders, cancel, messages, requests (service role, token-scoped)
-src/components/customer/    Customer UI: menu, cart sheet, order tickets, chat, cart/orders/service hooks
+src/brands/                 One folder per restaurant brand (logo, colour, fonts) + neutral default; index.ts picks by slug
+src/components/customer/    Customer UI: menu, orders, cart and bill sheets, service dock, notice, chat, cart/orders/service hooks
 src/lib/customer/           Server data access for customer routes (server.ts, service.ts) + response types
 src/lib/order-status.ts     Derived order status and countdown (+ order-status.test.ts)
 src/app/login/              Staff login
@@ -205,6 +220,7 @@ src/components/ui/          shadcn/ui components
 src/proxy.ts                Session refresh + role-based routing for /login, /counter, /admin
 src/lib/auth.ts             getStaffSession / requireStaff (server only)
 src/lib/settings.ts         Feature-switch schema + parseSettings (zod)
+src/lib/brand-theme.ts      Readable colours derived from a brand colour (+ brand-theme.test.ts)
 src/lib/insights.ts         Business dates, ranges, URL filters, references, bill totals (+ insights.test.ts)
 src/lib/insights-data.ts    Calls the insights_* database functions (server only)
 src/lib/csv.ts              Excel-safe CSV

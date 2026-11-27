@@ -1,6 +1,6 @@
 # SRS — QR Table-Ordering System for Restaurants
 
-**Version:** 0.3 (prototype) · **Date:** 2026-11-27 · **Status:** Locked decisions unless the Changelog (section 17) says otherwise.
+**Version:** 0.4 (prototype) · **Date:** 2026-11-27 · **Status:** Locked decisions unless the Changelog (section 17) says otherwise.
 
 > **Read this first, every session.** This file is the single source of truth. Every build session must read it fully before writing code. If the request in a prompt conflicts with this file, stop and ask the user. If a decision changes, update this file and add a line to the Changelog.
 
@@ -30,7 +30,7 @@ A web system for restaurants where each table has a unique QR code. Customers sc
 
 1. **One QR per table, each unique.** QR contains `{APP_URL}/t/{qr_token}`. `qr_token` is a random, unguessable string (12+ URL-safe chars). Never use `/table/2`.
 2. **Customer never logs in or fills a form.** Scan → menu → add to cart → (optional note) → Place Order.
-3. **One shared codebase and one shared database for all restaurants.** Rows are tagged with `restaurant_id`. No code edits per restaurant, only settings.
+3. **One shared codebase and one shared database for all restaurants.** Rows are tagged with `restaurant_id`. No code edits per restaurant, only settings, with one exception: each restaurant's **brand** (logo, colours, fonts) is set by us in code, in one folder per restaurant (section 5).
 4. **Feature switches** per restaurant (section 6).
 5. **Order reaches the chef verbally.** The counter person tells the chef. No kitchen screen or printer in the prototype. (A kitchen screen is a possible future switch.)
 6. **No online payment. No tax.** Bill = sum of menu prices. The waiter brings the bill and the customer pays at the table or at the counter (restaurant preference, display only).
@@ -74,7 +74,9 @@ A web system for restaurants where each table has a unique QR code. Customers sc
 - Single database. **Every business table has `restaurant_id`** (NOT NULL, indexed).
 - A table QR token resolves to exactly one restaurant + one table.
 - Staff belong to exactly one restaurant (via the `staff` table). RLS limits staff to their own restaurant's rows.
-- Per-restaurant branding: `name`, `logo_url`, `primary_color`, `currency_symbol`. UI reads these. Never hardcode a restaurant name or currency.
+- Per-restaurant data the owner edits: `name`, `currency_symbol` (Settings). Never hardcode a restaurant name or currency.
+- Per-restaurant **brand** (logo, primary colour, fonts) is set by us, not the owner: one folder per restaurant in `src/brands/<slug>/`, selected by the restaurant's `slug`, listed in `src/brands/index.ts`. A restaurant without a folder gets the neutral default brand (`src/brands/default`). Components read the brand from there and contain no restaurant-specific values. Text colours on and around the brand colour are derived automatically so any colour stays readable (WCAG 4.5:1, `src/lib/brand-theme.ts`). Customer pages, counter, admin and the printable QR sheet use it. The columns `logo_url` and `primary_color` stay in the database but are no longer used.
+- Customer screens are separate components (menu, orders, cart, bill, chat, dock) so a restaurant-specific screen can be added later; there is no override system yet.
 - A new restaurant = new rows (restaurant, settings, owner account), no code changes. For the prototype, a **seed script** creates the demo restaurant.
 
 ## 6. Feature switches (per restaurant)
@@ -102,7 +104,7 @@ Rules: if a switch is off, the UI element is **not rendered** and the matching A
 
 All ids are `uuid` (default `gen_random_uuid()`), all rows have `created_at timestamptz default now()`. Money is `numeric(10,2)`. Every table below has `restaurant_id` unless noted.
 
-- **restaurants**: `id`, `name`, `slug` (unique), `logo_url`, `primary_color`, `currency_symbol`, `settings jsonb`.
+- **restaurants**: `id`, `name`, `slug` (unique, also selects the brand folder), `logo_url` and `primary_color` (unused since 0.4, see section 5), `currency_symbol`, `settings jsonb`.
 - **staff**: `user_id` (→ `auth.users`), `restaurant_id`, `role` (`owner` | `counter`), `display_name`.
 - **tables**: `id`, `restaurant_id`, `label` (e.g. "T1"), `qr_token` (unique, random), `is_active`. Unique (`restaurant_id`, `label`).
 - **categories**: `id`, `restaurant_id`, `name`, `sort_order`, `is_active`.
@@ -170,12 +172,12 @@ IDs are for traceability in prompts and tests.
 - **C-04** Add / remove / change quantity. Cart persists in `localStorage` for that token.
 - **C-05** Cart view with line totals and grand total. Optional "Any special request?" box (if `order_notes_enabled`).
 - **C-06** **Place Order** is one tap. Server validates items and prices **from the database, never from the client**. Empty cart blocked.
-- **C-07** After ordering, show the Orders tab with each order's derived status + countdown (section 9.3). Live updates.
+- **C-07** After ordering, show the "Your orders" view with each order's derived status + countdown (section 9.3). Live updates.
 - **C-08** "Order more" is always available. Each order is separate with its own timer.
 - **C-09** Cancel button on a `pending` order if `customer_can_cancel_order`.
-- **C-10** Chat tab (if `chat_enabled`): send/receive messages with the counter. Unread badge.
-- **C-11** "Call Waiter" and "Request Bill" buttons (each if enabled). After tapping, show "A waiter is on the way" until marked seen; prevent duplicate open requests.
-- **C-12** Show running bill total for the visit in the Orders tab, plus `payment_note`.
+- **C-10** Chat (if `chat_enabled`): a floating chat button at the bottom left with an unread badge opens a full-screen chat; closing it (or the phone's Back button) returns the diner to where they were. The button never covers Add buttons, the cart bar, totals or the waiter and bill actions. Send/receive messages with the counter.
+- **C-11** "Call waiter" and "Request bill" (each if enabled): two large labelled buttons in a bar at the bottom of the menu and orders views. Call waiter is one tap; Request bill first shows a sheet with the running total and `payment_note` and a Confirm button, and if there is nothing to pay yet it says so and sends nothing. After a request, a prominent confirmation ("A waiter is on the way" / "Your bill is on the way") disappears by itself after about 5 seconds; the button then shows "Waiter coming" / "Bill coming" until the counter marks it seen. Nothing stays on screen covering the menu, cart or orders. Duplicate open requests are prevented.
+- **C-12** Show running bill total for the visit in the "Your orders" view, plus `payment_note`.
 
 ### Counter dashboard (`/counter`) — laptop, staff login
 - **K-01** Login; role must be `counter` or `owner`.
@@ -194,7 +196,7 @@ IDs are for traceability in prompts and tests.
 - **A-02** Menu items: add / edit / delete, price, description, photo upload, **Out of stock** toggle.
 - **A-03** Tables: add tables (label), see QR, **regenerate token** (invalidates the old QR), activate/deactivate.
 - **A-04** **Print QR sheet**: printable page, one card per table with restaurant name, "Table T1", QR, "Scan to order".
-- **A-05** Settings page: all switches from section 6, branding (name, logo, color, currency symbol).
+- **A-05** Settings page: all switches from section 6, restaurant name and currency symbol. Logo and colours are not owner settings (section 5).
 - **A-06** **Insights** (`/admin/insights`, owner only, switch `insights_enabled`): past sales for marketing and business decisions, in plain words. No table numbers.
   - Definitions. **Bill** = all orders of one visit. **Order** = one Place Order. **Sales** = served orders only, from `order_items` price snapshots; cancelled and rejected orders are shown separately (count and value); pending and accepted orders are not counted yet. **Business date** = local date in `timezone`, minus `business_day_start_hour` (with 5, an order at 00:30 or 04:59 counts on the previous date). A bill and all its orders count on the business date of the bill's **first** order, so bill totals and sales totals always match. Hour charts use each order's own local time.
   - Date filters: Today, Yesterday, This week (from Monday), This month, Custom range (up to 5 years, not in the future). The selected dates are always shown in words.
@@ -210,7 +212,7 @@ IDs are for traceability in prompts and tests.
 
 | Route | Purpose |
 |---|---|
-| `/t/[token]` | Customer app (tabs: Menu, Orders, Chat) |
+| `/t/[token]` | Customer app (views: Menu, Your orders; chat opens from a floating button) |
 | `/login` | Staff login |
 | `/counter` | Counter dashboard |
 | `/admin`, `/admin/menu`, `/admin/tables`, `/admin/tables/print`, `/admin/settings` | Admin panel |
@@ -252,7 +254,7 @@ Each phase ends with something runnable. Do not start a phase before the previou
 1. Read this SRS fully. State which phase and requirement IDs you are implementing.
 2. Do only what the prompt asks. Do not start later phases or add out-of-scope items.
 3. Keep it a prototype: working and clean over perfect. No premature optimization. No hardening work.
-4. **Never skip the multi-restaurant rules**: `restaurant_id` on every table, nothing hardcoded per restaurant, settings read from `restaurants.settings`.
+4. **Never skip the multi-restaurant rules**: `restaurant_id` on every table, nothing hardcoded per restaurant outside its brand folder (`src/brands/<slug>`), settings read from `restaurants.settings`.
 5. Customer routes must validate `qr_token` and read prices from the DB.
 6. Prefer simple, standard solutions. Add a dependency only if needed, and say why.
 7. Before finishing: run lint, typecheck, and build; actually run the feature and test it; report what works and what does not. Do not claim success without testing.
@@ -272,3 +274,4 @@ Each phase ends with something runnable. Do not start a phase before the previou
 - **0.1 (2026-11-24):** Initial SRS from planning discussion.
 - **0.2 (2026-11-25):** Phase 5 decisions. Section 8: Close table cancels only the orders shown in and confirmed through the dialog (a newer unserved order makes it refuse and show the updated list), marks the visit's open waiter/bill requests as seen, and nothing is ever added to a closing or closed visit. K-08: a new customer message plays a short sound, different from the new-order chime.
 - **0.3 (2026-11-27):** Owner-approved Insights page: new requirement A-06 and phase 5B. Section 6: settings `insights_enabled`, `timezone`, `business_day_start_hour`. Section 7: `ref_no` and `is_sample` on visits and orders, table `reference_counters`, reference-number and sample-data rules. Section 11: `/admin/insights` and `/admin/insights/export`. Section 13: reports and analytics stay out of scope except A-06. Section 4: charts are plain HTML/CSS.
+- **0.4 (2026-11-27):** Approved branding change and customer redesign. Locked decision 3 and sections 5 and 15: each restaurant's logo, colours and fonts come from a brand folder in code (`src/brands/<slug>`, neutral default otherwise); `logo_url` and `primary_color` are unused (no migration). A-05: logo upload and colour removed from Settings. C-10: floating chat button with unread badge instead of a Chat tab. C-11: large Call waiter / Request bill buttons, bill confirmation sheet, 5-second confirmation, "Waiter coming" / "Bill coming" until seen. Section 11: customer views are Menu and Your orders.

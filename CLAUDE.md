@@ -6,8 +6,8 @@ conflicts with it, stop and ask. Do not copy it here.
 ## Rules
 - This is a PROTOTYPE. Stay inside the phase you were asked to build (SRS section 14).
   No extra features, no hardening, no new libraries without a stated reason.
-- Every business table needs `restaurant_id`. Nothing is hardcoded per restaurant
-  (no names, no currency). Settings come from `restaurants.settings` via `parseSettings`.
+- Every business table needs `restaurant_id`. No names or currency hardcoded; settings via `parseSettings`.
+- Logo, colours, fonts live only in `src/brands/<slug>` (`brandView(slug)`); components hold no brand values.
 - `SUPABASE_SERVICE_ROLE_KEY` is server-only. In the app only `src/lib/supabase/admin.ts`
   uses it; CLI scripts use `scripts/lib/admin-client.ts`. Never import either into a client component.
 - Customer routes validate `qr_token` and read prices from the database.
