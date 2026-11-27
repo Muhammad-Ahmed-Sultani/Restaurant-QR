@@ -35,8 +35,8 @@ npm run verify:rls   # must end with "All RLS checks passed."
 | `npm run seed:history` | About 90 days of closed **sample** bills for the demo restaurant, for pitches (Insights). Adds nothing if sample data exists; `npm run seed:history -- --remove` deletes only sample rows |
 | `npm run verify:rls` | Proves restaurant isolation with real user sessions (including the Insights functions), then cleans up |
 | `npm run verify:insights` | Recomputes sales, bills, orders, items, charts and CSV lines from raw rows in TypeScript and compares them with the Insights functions for six date ranges; checks orders at 00:30, 04:59:59, 05:00 and past midnight on temporary records, then removes them |
-| `npm run test` | Unit tests (`node:test` through tsx): brand colour contrast, customer order status, counter board logic, chat and request logic, Insights dates, ranges, bill totals and CSV |
-| `npm run test:race` | Concurrency checks against the real database (needs `npm run dev` running): accept vs customer cancel, double +5 min, order vs Close table, ten identical waiter/bill taps, message/request/staff reply vs Close table, 24 orders at the same moment get distinct reference numbers. Cleans up after itself |
+| `npm run test` | Unit tests (`node:test` through tsx): brand colour contrast, customer order status, counter board logic and add-time rule, counter alarms (what rings, turn-taking), stable lists, chat and request logic, Insights dates, ranges, bill totals and CSV |
+| `npm run test:race` | Concurrency checks against the real database (needs `npm run dev` running): accept vs customer cancel, add time from a double tap and two screens (on time and late), order vs Close table, ten identical waiter/bill taps, message/request/staff reply vs Close table, 24 orders at the same moment get distinct reference numbers. Cleans up after itself |
 
 All scripts load `.env.local` themselves. `db:push` and `db:types` use the Supabase Management API with `SUPABASE_ACCESS_TOKEN`; applied migrations are recorded in `supabase_migrations.schema_migrations`, the same table the Supabase CLI uses.
 
@@ -114,36 +114,53 @@ The old `logo_url` and `primary_color` columns stay in the database but are not 
 
 ## Counter dashboard (`/counter`)
 
-For the person at the counter laptop (role `counter` or `owner`). Built for 1280 px and wider; on a tablet the three areas become tabs.
+For the one busy person at the counter laptop (role `counter` or `owner`). Laid out for 1366×768 and wider; on a tablet the areas become tabs. A 5-minute pitch script is in [DEMO.md](DEMO.md).
 
 Try the full order flow:
 
-1. `npm run dev`, log in as `counter@demo.test` and open `/counter`. Tap **Start shift**: it turns on the new-order sound and asks the browser to keep the screen awake.
-2. In a second window (or on a phone), open a customer URL from `npm run seed` and place an order. It appears under **New orders** within a few seconds with one chime.
-3. **Accept**, then tap a preset (15 / 20 / 30 / 45 by default, from Settings) or type other minutes. The customer screen switches to "being prepared" with a countdown.
-4. In **In progress**: **+5 min** adds five minutes; **Served** finishes the order. A ticket turns red and moves to the top once its ready time has passed.
-5. Under **Open tables**, **Close table** after payment. If an order is not served yet, a dialog lists it and cancels only the listed orders after you confirm. If another order arrives while the dialog is open, nothing is cancelled and the dialog shows the new list ("The list changed"). The customer page then starts fresh, with no old orders, chat or requests.
-6. Send a chat message and tap Waiter / Bill on the phone: a short "knock" sound plays (different from the order chime), the request appears in the amber **Requests** band and the table card shows "1 new message".
+1. `npm run dev`, log in as `counter@demo.test` and open `/counter`. Tap **Start shift**: it turns on the alarms, keeps the screen awake and shows what is already waiting.
+2. In a second window (or on a phone), open a customer URL from `npm run seed` and place an order. It appears under **New orders** within a few seconds and the new-order alarm repeats until it is handled.
+3. **Accept**: the buttons turn into the wait times (15 / 20 / 30 / 45 by default, from Settings) and **Other**; one tap accepts. The customer screen switches to "being prepared" with a countdown.
+4. In **In progress**: **Served** is the main button. **+ Time** offers **+2**, **+5**, **+10** and **Other** (1 to 240 minutes). A card turns red and rings once its ready time has passed; late cards are always at the top (the list is ordered by ready time).
+5. Under **Open tables**, **Close** after payment. If an order is not served yet, a dialog lists it and cancels only the listed orders after you confirm. If another order arrives while the dialog is open, nothing is cancelled and the dialog shows the new list ("The list changed").
+6. Send a chat message and tap Waiter / Bill on the phone: the request rings in **Requests** until **Seen**; the message makes one soft sound and the table shows "1 new message".
 
 What is on screen:
 
-- Header: restaurant logo and name, connection state (Live / Reconnecting / Offline), sound on/off (remembered per browser), signed-in user, Admin link for owners, log out.
-- New orders: table label, items and quantities, the special request highlighted, total and time since placed. **Reject** asks for confirmation.
-- In progress: countdown from server time, ready time, **+5 min**, **Served**, **Cancel** (asks first).
-- Open tables: one card per open visit with number of orders, running total (cancelled and rejected orders excluded), the served orders and **Close table**.
-- A small notice appears when a customer cancels a pending order (only possible if the restaurant allows it).
-- Requests (K-07): an amber band under the header, only when there are open requests, oldest first: table, Waiter (amber) or Bill (teal), time waiting (red after 3 minutes), the running total on bill requests, and a one-tap **Seen**. It stays on screen while the columns scroll.
-- Chat (K-08): the third column switches between **Open tables** and **Chat** (on narrow screens these are separate tabs). One thread per open table with messages, newest activity first, unread badges; Enter sends a reply. A thread is marked read only while it is really on screen (column showing, tab visible, shift started). A table card with unread messages shows "N new messages"; tapping it opens that thread. New orders and In progress stay visible next to the chat at 1280 px.
+- Header: logo and name (from the brand folder), connection state, four counts that jump to their list (**New** blue, **Late** red, **Requests** saffron, **Messages**), sound on/off, Admin link for owners, log out.
+- Three areas side by side: **New orders**, **In progress**, and on the right **Requests** (fixed height) above **Open tables / Chat**. Each area scrolls on its own. At 1800 px and wider In progress shows two cards across.
+- Colours mean one thing each: blue = new order waiting, red = late, saffron = waiter or bill. The restaurant's own colour is only identity (logo, the line at the top of the header, Start shift), so a red or blue brand is never confused with an alarm. A card that is ringing has a slowly breathing ring in its colour.
+- Every card has one main button (Accept, Served, Seen, Close). Reject and Cancel ask first.
+- A table opened only by a waiter call or a message says "No bill yet / No orders yet" and shows what opened it ("Waiter called", "Bill requested") instead of "Rs 0". When the bill is requested, Close becomes the main button.
+- Nothing moves under the pointer: while the mouse moves over an area (or a finger touched it in the last few seconds), its list is frozen. New items are added at the end and an item that leaves stays in place as a "Served" / "Accepted, ready 20:45" placeholder until the pointer rests or leaves (`src/lib/stable-order.ts`). The time choices replace the buttons in place and ignore taps for 350 ms, so a double tap on Accept cannot also pick a time.
+- Warning bars under the header: sound off (says exactly what is waiting without sound, with **Turn sound on**), sound blocked by the browser (same button), offline, reconnecting.
+- Error and loading states: `src/app/counter/error.tsx` (Try again) and a skeleton while the first view loads.
+
+Alarms (`src/lib/alarms.ts`, tested in `alarms.test.ts`): they follow the current state, not one-time events.
+
+| Alarm | Rings while | Stops on | Sound |
+|---|---|---|---|
+| New order | any order is pending | Accept, Reject (or customer cancel, Close table, another screen) | three quick notes rising, high |
+| Late order | any accepted order is past its ready time | Served, Cancel, added time | four fast even taps, low |
+| Waiter / bill | any request is unseen | Seen (or Close table, another screen) | slow two-note "ding-dong", middle |
+| Chat | — | — | one soft blip per new customer message, never repeated |
+
+- Each active alarm repeats every 4 s. Several active alarms take turns, one sound at a time with a short gap, so none hides another; an alarm that just became active is heard next. An alarm stops the moment its button is tapped (a playing sound is cut) and comes back if the action fails.
+- Anything unresolved rings at Start shift, after a reload (as soon as the browser allows sound; otherwise at the Start shift tap) and after reconnecting, because the alarms are recomputed from the state every 250 ms.
+- Web Audio with one AudioContext, unlocked by the Start shift tap. The scheduler, the countdown clock and the 10-second poll run on Web Worker timers, and the Realtime heartbeat runs in a worker too, so alarms start on time and keep ringing in a background tab or a minimised window. The tab title and the installed app's badge show the number of ringing items.
+- `window.__counterSounds` keeps the last 200 sounds played (`{ sound, at, active }`) for checking which sound played.
+- Sound files: `public/sounds/new-order.wav`, `late.wav`, `service.wav`, `chat.wav`, generated by `npx tsx scripts/generate-sounds.ts` (synthesised, nothing downloaded).
+
+Install as an app: in Chrome or Edge, open `/counter` and use **Install** in the address bar (or menu > Cast, save and share > Install page as app). The manifest (`/api/counter/manifest`) opens `/counter` in its own window, with the restaurant's name and an icon drawn from its brand folder (`/api/counter/icon`, rendered with `next/og`). No offline caching (no service worker). The installed app may also play alarms after a restart without a tap.
 
 How it works:
 
-- The page is rendered on the server with the staff session, then kept live in the browser: Supabase Realtime `postgres_changes` on `orders` and `visits` filtered by `restaurant_id` (RLS applies to the staff session) triggers a refetch of `GET /api/counter/state`; it also polls every 10 seconds, refetches when the browser comes back online or the tab becomes visible, and resubscribes by itself after a disconnect. If the session expires, the page goes to `/login`.
-- Actions are server actions (`src/app/counter/actions.ts`): counter or owner only, zod-validated, run with the staff client so RLS applies. Every status change is a single UPDATE that only matches the expected current status, so two screens (or a customer cancelling) can never overwrite each other; the loser sees a short message and the screen refreshes. **+5 min** also matches the ready time the screen showed, so a double tap adds five minutes once.
-- Close table calls the database function `close_visit(visit_id, cancel_order_ids)` (migration `20261125140100_close_visit_confirmed.sql`), which locks the visit and runs in one transaction. It cancels only the orders passed in (the ones the dialog showed), refuses with the full current list if any other order is unserved, and marks the visit's open requests seen. `place_order()`, `customer_send_message()` and `customer_request_service()` lock the open visit too (`lock_open_visit()`), so anything arriving during a close goes into a new visit; the trigger `require_open_visit` refuses any other write (for example a staff reply) into a closed visit.
-- After every action the table's phones get the "refresh" broadcast, so the customer screen changes immediately.
-- Seen, reply and mark-read are server actions with the staff client (RLS); they read the switches on every call and reject a feature that was switched off (`disabled`). Seen is a conditional UPDATE (`open` to `seen`), so two screens cannot both "win". A reply to a table that is being closed waits for the close and is then refused; it is never saved into a closed visit.
-- Sounds: `public/sounds/new-order.wav` (new order) and `public/sounds/service.wav` (new request or customer message), both generated by `npx tsx scripts/generate-chime.ts`. Each plays once per genuinely new item; items already there when the page loads (or before Start shift), refetches and reconnects never sound again. Sound off silences both.
-- Live data: Realtime `postgres_changes` on `orders`, `visits`, `messages` and `service_requests`, plus the 10-second poll. Switch changes in the admin panel reach the counter with the next poll.
+- The page is rendered on the server with the staff session, then kept live in the browser: Supabase Realtime `postgres_changes` on `orders`, `visits`, `messages` and `service_requests` filtered by `restaurant_id` (RLS applies) triggers a refetch of `GET /api/counter/state` (one round of parallel reads); it also polls every 10 seconds, refetches when the browser comes back online or the tab becomes visible, and resubscribes by itself after a disconnect. If the session expires, the page goes to `/login`.
+- Actions are server actions (`src/app/counter/actions.ts`): counter or owner only, zod-validated, run with the staff client so RLS applies. Each action checks the session itself (getUser() and the staff row in parallel, settings in the same read); `src/proxy.ts` skips Server Action POSTs so the session is not checked twice. The customer "refresh" broadcast is sent after the response (`after()`), so buttons do not wait for it.
+- Every status change is a single UPDATE that only matches the expected current status, so two screens (or a customer cancelling) can never overwrite each other; the loser sees a short message and the screen refreshes. Add time also matches the ready time the screen showed: new ready time = the later of now (server clock) and the current ready time, plus the minutes, so a double tap or a second screen adds the time once, and time added to a late order counts from now.
+- Close table calls `close_visit(visit_id, cancel_order_ids)` (migration `20261125140100_close_visit_confirmed.sql`), which locks the visit and runs in one transaction. It cancels only the orders passed in, refuses with the full current list if any other order is unserved, and marks the visit's open requests seen. `place_order()`, `customer_send_message()` and `customer_request_service()` lock the open visit too (`lock_open_visit()`), so anything arriving during a close goes into a new visit; the trigger `require_open_visit` refuses any other write into a closed visit.
+- Seen, reply and mark-read reject a feature that was switched off (`disabled`). Seen is a conditional UPDATE (`open` to `seen`).
+- Hosting: `vercel.json` pins the server functions to Tokyo (`hnd1`), next to the Supabase database (`ap-northeast-1`). Each button makes two or three database round trips, so the distance between the two matters more than the distance to the restaurant.
 
 ## Insights (`/admin/insights`, owner only)
 
@@ -208,10 +225,12 @@ src/lib/customer/           Server data access for customer routes (server.ts, s
 src/lib/order-status.ts     Derived order status and countdown (+ order-status.test.ts)
 src/app/login/              Staff login
 src/app/counter/            Counter dashboard page + server actions
-src/app/api/counter/state/  Counter state route (staff session, polled)
-src/components/counter/     Counter UI: tickets, table cards, requests strip, chat inbox, header, live-data and shift hooks
+src/app/api/counter/        state (staff session, polled), manifest and icon (installable counter app)
+src/components/counter/     Counter UI: order cards, request and table rows, chat, header and warning bars, dialogs; hooks for live data, alarms (Web Audio), worker timers, stable lists, shift
 src/lib/counter/            Counter operations (conditional updates, close_visit) + shared types
-src/lib/counter-board.ts    Sorting, overdue, countdown, totals, new-order detection (+ tests)
+src/lib/counter-board.ts    Sorting, overdue, countdown, totals, add-time rule (+ tests)
+src/lib/alarms.ts           Counter alarm rules and sound scheduling (+ tests)
+src/lib/stable-order.ts     Keeps lists still under the pointer (+ tests)
 src/lib/service-board.ts    Chat and request logic: message rules, threads, unread, sound detection (+ tests)
 src/app/admin/              Admin panel (menu, tables, tables/print, settings, insights + insights/export) + server actions
 src/components/admin/       Admin shell, QR code, image field, confirm dialog; insights/ (filters, cards, charts, bills)
@@ -229,7 +248,7 @@ src/lib/database.types.ts   Generated by npm run db:types (do not edit)
 src/lib/env.ts              Environment variable validation (zod)
 src/lib/supabase/           client.ts (browser), server.ts (staff), admin.ts (service role)
 supabase/migrations/        SQL migrations
-scripts/                    db.ts, seed.ts, seed-history.ts, verify-rls.ts, verify-insights.ts, race-test.ts, generate-chime.ts
+scripts/                    db.ts, seed.ts, seed-history.ts, verify-rls.ts, verify-insights.ts, race-test.ts, generate-sounds.ts
 ```
 
 ## Build phases
@@ -243,4 +262,4 @@ scripts/                    db.ts, seed.ts, seed-history.ts, verify-rls.ts, veri
 | **4. Counter dashboard** | K-01 … K-06, K-09, K-10 | Order from phone appears on laptop with sound; accept → served → close works |
 | **5. Chat + requests** | C-10, C-11, K-07, K-08 | Chat, waiter and bill requests work both ways, respect switches |
 | **5B. Insights** | A-06, settings `timezone`, `business_day_start_hour`, `insights_enabled`, reference numbers, `npm run seed:history` | Owner sees correct sales by business day, bills and items; numbers match an independent calculation; CSV opens in Excel |
-| **6. Demo polish** | Branding pass, empty/error states, PWA manifest, demo data, short demo script in README | A 5-minute pitch demo runs without a hitch |
+| **6. Demo polish** | Counter redesign (K-02 … K-09), repeating alarms (9.4), add time +2 / +5 / +10 / Other (9.2), faster counter buttons, installable counter app (manifest + brand icons), empty/error states, `DEMO.md` pitch script and checklist | A 5-minute pitch demo runs without a hitch; the counter stays clear with 15 new orders, 20 in progress, 8 requests and 15 open tables |

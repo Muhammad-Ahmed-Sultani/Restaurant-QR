@@ -8,15 +8,15 @@ conflicts with it, stop and ask. Do not copy it here.
   No extra features, no hardening, no new libraries without a stated reason.
 - Every business table needs `restaurant_id`. No names or currency hardcoded; settings via `parseSettings`.
 - Logo, colours, fonts live only in `src/brands/<slug>` (`brandView(slug)`); components hold no brand values.
-- `SUPABASE_SERVICE_ROLE_KEY` is server-only. In the app only `src/lib/supabase/admin.ts`
-  uses it; CLI scripts use `scripts/lib/admin-client.ts`. Never import either into a client component.
+- `SUPABASE_SERVICE_ROLE_KEY` is server-only: only `src/lib/supabase/admin.ts` (app) and `scripts/lib/admin-client.ts` (CLI); never in a client component.
 - Customer routes validate `qr_token` and read prices from the database.
-- Env validation happens when a client is created, never on import, so the app builds
-  without real keys.
+- Env validation happens when a client is created, never on import (the app builds without real keys).
 - Schema changes = a new file in `supabase/migrations/`, then `db:push`, `db:types`, `verify:rls`.
   New tables need `restaurant_id`, RLS, policies and explicit GRANTs (nothing is auto-granted).
-- Staff auth: `src/proxy.ts` (Next 16 "proxy", not middleware) routes by role; pages use
-  `requireStaff()` from `src/lib/auth.ts`. Always `getUser()`, never `getSession()`.
+- Staff auth: `src/proxy.ts` (Next 16 "proxy") routes pages by role and skips Server Action POSTs, so EVERY
+  action checks the session itself (`getCounterStaff`, `getOwnerForAction`). Always `getUser()`, never `getSession()`.
+- Counter alarms: rules only in `src/lib/alarms.ts` (follow the state; tested). Alarm colours are fixed, never the brand.
+- Server functions run in `hnd1` (`vercel.json`), next to the Supabase database (ap-northeast-1).
 - Order and request status changes are conditional UPDATEs on the expected status
   (`src/lib/counter/operations.ts`). Never write unconditional status updates.
 - Visits: customer writes go through `place_order()`, `customer_send_message()`,
