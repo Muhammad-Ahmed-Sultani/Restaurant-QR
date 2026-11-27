@@ -1,6 +1,6 @@
 "use client";
 
-import { Banknote, Check, ConciergeBell, MessageCircle } from "lucide-react";
+import { Banknote, Check, ConciergeBell, MessageCircle, Printer } from "lucide-react";
 import type { VisitSummary } from "@/lib/counter-board";
 import { formatSince } from "@/lib/counter-board";
 import type { CounterRequest } from "@/lib/counter/types";
@@ -27,6 +27,8 @@ export function RequestRow({
   alarm,
   done,
   onSeen,
+  printing = false,
+  onPrint,
 }: {
   request: CounterRequest;
   now: number;
@@ -37,6 +39,9 @@ export function RequestRow({
   alarm: boolean;
   done: string | null;
   onSeen: () => void;
+  /** K-11: bill requests print the table's bill in one tap (and count as seen). */
+  printing?: boolean;
+  onPrint?: () => void;
 }) {
   const type = TYPE[request.type];
   const waited = Math.floor((now - Date.parse(request.created_at)) / MINUTE);
@@ -62,7 +67,21 @@ export function RequestRow({
             {waited < 1 ? "Just now" : `Waiting ${formatSince(request.created_at, now)}`}
           </p>
         </div>
+        {onPrint && (
+          <CounterButton
+            variant="primary"
+            pending={printing}
+            pendingLabel="Printing"
+            onClick={onPrint}
+            aria-label={`Print bill: table ${request.table_label}`}
+            className="h-11 px-3"
+          >
+            <Printer aria-hidden />
+            Print
+          </CounterButton>
+        )}
         <CounterButton
+          variant={onPrint ? "outline" : "primary"}
           pending={pending !== null}
           pendingLabel={pending ?? undefined}
           onClick={onSeen}
@@ -87,6 +106,8 @@ export function TableRow({
   unread,
   pending,
   done,
+  printing,
+  onPrint,
   onClose,
   onOpenChat,
 }: {
@@ -98,6 +119,9 @@ export function TableRow({
   unread: number;
   pending: string | null;
   done: string | null;
+  /** K-11: Print bill (only when there is something on the bill). */
+  printing: boolean;
+  onPrint: () => void;
   onClose: () => void;
   onOpenChat: () => void;
 }) {
@@ -125,8 +149,20 @@ export function TableRow({
           </p>
           <p className="truncate text-[14px] text-(--ink-soft)">{status}</p>
         </div>
+        {hasOrders && (
+          <CounterButton
+            variant={billAsked ? "primary" : "outline"}
+            className="h-11 px-3 text-base"
+            pending={printing}
+            pendingLabel="Printing"
+            onClick={onPrint}
+          >
+            <Printer aria-hidden />
+            Print bill<span className="sr-only"> for table {visit.table_label}</span>
+          </CounterButton>
+        )}
         <CounterButton
-          variant={billAsked ? "primary" : "outline"}
+          variant={billAsked && !hasOrders ? "primary" : "outline"}
           className="h-11 px-3.5 text-base"
           pending={pending !== null}
           pendingLabel={pending ?? undefined}

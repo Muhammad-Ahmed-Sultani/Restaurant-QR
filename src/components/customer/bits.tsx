@@ -10,7 +10,7 @@ import type { BrandView } from "@/brands/types";
 
 // The restaurant's brand for this page. Popups (sheets, dialogs, chat) render
 // outside the page root, so they put the same scope on their own root.
-const BrandContext = createContext<BrandView | null>(null);
+export const BrandContext = createContext<BrandView | null>(null);
 
 export function BrandProvider({ brand, children }: { brand: BrandView; children: ReactNode }) {
   return <BrandContext.Provider value={brand}>{children}</BrandContext.Provider>;

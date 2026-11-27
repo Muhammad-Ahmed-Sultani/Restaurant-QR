@@ -1,5 +1,5 @@
-// Concurrency checks for the counter (Phase 4), chat / requests (Phase 5) and
-// order reference numbers (Phase 5B).
+// Concurrency checks for the counter (Phase 4), chat / requests (Phase 5),
+// order reference numbers (Phase 5B) and printed bills (K-11, C-13).
 // Needs the dev server running (customer orders, cancels, messages and
 // requests go through the real customer API).
 //   npm run dev        (in another terminal)
@@ -21,6 +21,8 @@ import {
   sendStaffMessage,
   serveOrder,
 } from "@/lib/counter/operations";
+import { closeBilled, prepareBill, type BillRestaurant } from "@/lib/counter/bills";
+import { parseSettings } from "@/lib/settings";
 import { generateQrToken } from "@/lib/tokens";
 import { createScriptAdminClient } from "./lib/admin-client";
 import { requireEnv } from "./lib/env";
@@ -558,6 +560,106 @@ async function main() {
         "they share one bill, which has its own reference number",
         bill?.[0] ? `B-${bill[0].ref_no}` : "",
       );
+      await closeOpenVisit();
+    }
+
+    // --- 9. Printed bills (K-11, C-13) ---------------------------------------------
+    console.log(`
+9. Print bill and close after printing (${ROUNDS} rounds of close vs a new order)`);
+    {
+      const restaurant: BillRestaurant = { name: "Race", currency_symbol: "Rs", settings: parseSettings({}) };
+      const now = () => new Date();
+      const getOrders = async () =>
+        (await fetch(`${BASE}/api/t/${table.qr_token}/orders`).then((r) => r.json())) as {
+          visit_id: string | null;
+          bill: { token: string; printed_at: string } | null;
+        };
+
+      // a) the warning: an unserved order staff did not see is refused, then printed.
+      await closeOpenVisit();
+      const served = await placeOrder();
+      const visitId = (await orderRow(served)).visit_id;
+      await acceptOrder(counter, served, 10, now());
+      await serveOrder(counter, served, now());
+      const pending = await placeOrder();
+      const refused = await prepareBill(counter, restaurant, visitId, [], now());
+      const printed = await prepareBill(counter, restaurant, visitId, [pending], now());
+      const token = printed.ok ? (await admin.from("visits").select("bill_token").eq("id", visitId).single()).data?.bill_token : null;
+      record(
+        !refused.ok && refused.code === "unserved" && refused.unserved.map((o) => o.id).join() === pending,
+        "print is refused while an unserved order was not shown in the warning, and lists it",
+        refused.ok ? "printed!" : refused.code,
+      );
+      record(
+        printed.ok && printed.bill.order_ids.length === 2 && printed.bill.unserved.length === 1 && typeof token === "string" && token.length >= 32,
+        "print with the warned order: both orders on the bill, a long random bill token is set",
+        printed.ok ? `${printed.bill.order_ids.length} orders, token ${token?.length ?? 0} chars` : printed.error,
+      );
+      const again = await prepareBill(counter, restaurant, visitId, [pending], now());
+      const tokenAgain = (await admin.from("visits").select("bill_token").eq("id", visitId).single()).data?.bill_token;
+      record(again.ok && tokenAgain === token, "a reprint keeps the same digital bill link");
+      const feed = await getOrders();
+      record(feed.visit_id === visitId && feed.bill?.token === token, "the table's ordering page now has the bill");
+
+      // b) an order rejected after printing: Yes refuses, nothing changes.
+      if (printed.ok) {
+        await admin.from("orders").update({ status: "rejected" }).eq("id", pending); // as the counter's Reject would
+        const changed = await closeBilled(counter, visitId, printed.bill.order_ids);
+        record(
+          !changed.ok && changed.code === "bill_changed" && changed.removed.map((o) => o.id).join() === pending && (await visitStatus(visitId)) === "open",
+          "close after print refuses when an order on the bill was rejected since (table stays open)",
+          changed.ok ? "closed!" : changed.code,
+        );
+      }
+
+      // c) double tap Yes / two screens: exactly one close, unserved bill orders served.
+      const fresh = await placeOrder();
+      const bill2 = await prepareBill(counter, restaurant, visitId, [fresh], now());
+      if (!bill2.ok) throw new Error(`print failed: ${bill2.error}`);
+      const results = await Promise.all([
+        closeBilled(counter, visitId, bill2.bill.order_ids),
+        closeBilled(counter, visitId, bill2.bill.order_ids),
+        closeBilled(owner, visitId, bill2.bill.order_ids),
+      ]);
+      const oks = results.filter((r) => r.ok);
+      const conflicts = results.filter((r) => !r.ok && r.code === "conflict");
+      const freshRow = await orderRow(fresh);
+      record(
+        oks.length === 1 && conflicts.length === 2 && (await visitStatus(visitId)) === "closed" && freshRow.status === "served",
+        "three Yes taps at once (two screens): one closes, the others are told it was already closed; the unserved order is served",
+        `${oks.length} closed, ${conflicts.length} conflicts, order ${freshRow.status}`,
+      );
+      const afterClose = await getOrders();
+      const visitBill = (await fetch(`${BASE}/api/t/${table.qr_token}/bill?visit=${visitId}`).then((r) => r.json())) as {
+        bill: { token: string } | null;
+      };
+      record(
+        afterClose.visit_id === null && afterClose.bill === null && visitBill.bill?.token === token,
+        "after closing: a new phone sees no bill, a phone that remembers the visit still gets it",
+      );
+
+      // d) Yes at the same moment as a customer's new order. Either the order is
+      // first (close refuses and names it) or the close is first (the order
+      // starts a new visit). Never a closed visit holding an order nobody billed.
+      let closedFirst = 0;
+      let orderFirst = 0;
+      let bad = 0;
+      for (let round = 0; round < ROUNDS; round++) {
+        await closeOpenVisit();
+        const o = await placeOrder();
+        const v = (await orderRow(o)).visit_id;
+        const b = await prepareBill(counter, restaurant, v, [o], now());
+        if (!b.ok) throw new Error(`print failed: ${b.error}`);
+        const [close, late] = await Promise.all([
+          jitter(120).then(() => closeBilled(counter, v, b.bill.order_ids)),
+          jitter(60).then(() => placeOrder()),
+        ]);
+        const lateVisit = (await orderRow(late)).visit_id;
+        if (close.ok && lateVisit !== v && (await visitStatus(v)) === "closed") closedFirst++;
+        else if (!close.ok && close.code === "bill_changed" && close.added.some((x) => x.id === late) && lateVisit === v && (await visitStatus(v)) === "open") orderFirst++;
+        else bad++;
+      }
+      record(bad === 0, "Yes vs a new order at the same moment: never closes over an unbilled order", `${closedFirst} closed first, ${orderFirst} order first, ${bad} wrong`);
       await closeOpenVisit();
     }
   } finally {

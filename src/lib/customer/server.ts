@@ -4,6 +4,7 @@ import { parseSettings, type RestaurantSettings } from "@/lib/settings";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { broadcastTableRefresh } from "@/lib/table-refresh";
 import type {
+  BillRef,
   CustomerOrder,
   MenuCategory,
   MenuResponse,
@@ -106,15 +107,39 @@ export async function getMenu(ctx: TableContext): Promise<MenuResponse> {
 }
 
 export async function getOpenVisitId(ctx: TableContext): Promise<string | null> {
+  return (await getOpenVisit(ctx))?.id ?? null;
+}
+
+type VisitBillRow = { id: string; ref_no: number; bill_token: string | null; bill_printed_at: string | null };
+
+const billRefOf = (v: VisitBillRow): BillRef | null =>
+  v.bill_token && v.bill_printed_at ? { token: v.bill_token, ref_no: v.ref_no, printed_at: v.bill_printed_at } : null;
+
+async function getOpenVisit(ctx: TableContext): Promise<VisitBillRow | null> {
   const { data, error } = await ctx.admin
     .from("visits")
-    .select("id")
+    .select("id, ref_no, bill_token, bill_printed_at")
     .eq("restaurant_id", ctx.restaurant.id)
     .eq("table_id", ctx.table.id)
     .eq("status", "open")
     .maybeSingle();
   if (error) throw new Error("Could not read the visit.");
-  return data?.id ?? null;
+  return data;
+}
+
+// C-13: the printed bill of a visit of THIS table (open or closed), for a
+// phone that remembers being part of it (it saw the visit id while the table
+// was open). Another table's visit, or an unknown id, gives null.
+export async function getVisitBill(ctx: TableContext, visitId: string): Promise<BillRef | null> {
+  const { data, error } = await ctx.admin
+    .from("visits")
+    .select("id, ref_no, bill_token, bill_printed_at")
+    .eq("id", visitId)
+    .eq("restaurant_id", ctx.restaurant.id)
+    .eq("table_id", ctx.table.id)
+    .maybeSingle();
+  if (error) throw new Error("Could not read the visit.");
+  return data ? billRefOf(data) : null;
 }
 
 const ORDER_COLUMNS =
@@ -154,10 +179,11 @@ function toCustomerOrder(row: OrderRow): CustomerOrder {
 // The open visit's orders, newest first, plus the running bill.
 export async function getOrders(ctx: TableContext): Promise<OrdersResponse> {
   const settings = { ...publicSettings(ctx.settings), overdue_grace_minutes: ctx.settings.overdue_grace_minutes };
-  const visitId = await getOpenVisitId(ctx);
-  if (!visitId) {
-    return { orders: [], bill_total: 0, settings, server_now: new Date().toISOString() };
+  const visit = await getOpenVisit(ctx);
+  if (!visit) {
+    return { visit_id: null, bill: null, orders: [], bill_total: 0, settings, server_now: new Date().toISOString() };
   }
+  const visitId = visit.id;
 
   const { data, error } = await ctx.admin
     .from("orders")
@@ -173,7 +199,14 @@ export async function getOrders(ctx: TableContext): Promise<OrdersResponse> {
   const billCents = orders
     .filter((o) => o.status !== "cancelled" && o.status !== "rejected")
     .reduce((sum, o) => sum + Math.round(o.total * 100), 0);
-  return { orders, bill_total: billCents / 100, settings, server_now: new Date().toISOString() };
+  return {
+    visit_id: visitId,
+    bill: billRefOf(visit),
+    orders,
+    bill_total: billCents / 100,
+    settings,
+    server_now: new Date().toISOString(),
+  };
 }
 
 export async function getOrder(ctx: TableContext, orderId: string, visitId?: string): Promise<CustomerOrder | null> {

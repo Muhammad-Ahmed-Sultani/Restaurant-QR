@@ -11,6 +11,7 @@ import type { CounterOrder, CounterRequest, CounterResult, CounterState, OpenOrd
 import { chatThreads, detectNew, sortRequests, type RequestType } from "@/lib/service-board";
 import type { StaffRole } from "@/lib/staff-roles";
 import { cn } from "@/lib/utils";
+import { useBillFlow } from "./bill-flow";
 import { EmptyState } from "./bits";
 import { ChatInbox } from "./chat-inbox";
 import { CloseTableDialog, type CloseRequest } from "./dialogs";
@@ -153,6 +154,20 @@ export function CounterApp({
   const selected = threads.find((t) => t.visit_id === selectedVisit) ?? null;
   const link = linkState(online, connection, fetchFailed);
   const ordersById = useMemo(() => new Map(data.orders.map((o) => [o.id, o])), [data.orders]);
+
+  // K-11 / K-12: print bill, close after printing, find bill.
+  const removeRequest = useCallback(
+    (requestId: string) => patchState((state) => ({ ...state, requests: state.requests.filter((r) => r.id !== requestId) })),
+    [patchState],
+  );
+  const bills = useBillFlow({
+    data,
+    tables,
+    logo: brand.logo ? { src: brand.logo.src } : null,
+    refresh,
+    removeRequest,
+    toLogin,
+  });
 
   // Lists stay still under the pointer (src/lib/stable-order.ts).
   const freezeNew = usePointerFreeze();
@@ -389,6 +404,7 @@ export function CounterApp({
         audio={sound.status}
         onToggleSound={() => (shift.muted ? soundOn() : shift.setSound(false))}
         awake={shift.awake}
+        onFindBill={bills.openFind}
       />
       <AlertBars
         started={shift.started}
@@ -518,6 +534,8 @@ export function CounterApp({
                     alarm={ringing.has(id)}
                     done={gone ? (done.get(id) ?? "Seen") : null}
                     onSeen={() => markSeen(request)}
+                    printing={bills.printing.has(request.visit_id)}
+                    onPrint={request.type === "bill" ? () => bills.printForRequest(request.visit_id, request.id) : undefined}
                   />
                 ))
               )}
@@ -573,6 +591,8 @@ export function CounterApp({
                   unread={chatOn ? (unreadByVisit.get(visit.id) ?? 0) : 0}
                   pending={pending.get(`visit:${id}`) ?? null}
                   done={gone ? (done.get(`visit:${id}`) ?? "Closed") : null}
+                  printing={bills.printing.has(visit.id)}
+                  onPrint={() => bills.printTable(visit)}
                   onClose={() => requestClose(visit)}
                   onOpenChat={() => openChat(visit.id)}
                 />
@@ -582,6 +602,7 @@ export function CounterApp({
         </div>
       </main>
 
+      {bills.dialogs}
       <CloseTableDialog
         request={closeRequest}
         symbol={symbol}

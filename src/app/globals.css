@@ -161,6 +161,18 @@
   display: none;
 }
 
+/* Digital bill (C-13): the slip's lower edge is perforated like a tear-off
+   receipt: half-circles cut out every 18px along the bottom. */
+.bill-slip {
+  --perf: 7px;
+  mask-image:
+    linear-gradient(#000, #000),
+    radial-gradient(circle at 9px 100%, transparent calc(var(--perf) - 0.5px), #000 var(--perf));
+  mask-size: 100% calc(100% - var(--perf)), 18px 100%;
+  mask-position: top, bottom;
+  mask-repeat: no-repeat, repeat-x;
+}
+
 /* The 5-second confirmation drains its bar while it is on screen. */
 @keyframes diner-drain {
   from { transform: scaleX(1); }
@@ -274,5 +286,37 @@
   .counter-chip-ring,
   .counter-blink {
     animation: none;
+  }
+}
+
+/* Counter print window (K-11): on paper only the receipt, edge to edge, on
+   white. The @page size (80 mm x content height, no margin) is set by the
+   window just before it prints. */
+@media print {
+  html,
+  body,
+  .counter,
+  .print-window {
+    margin: 0 !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+    height: auto !important;
+    background: #fff !important;
+    gap: 0 !important;
+  }
+  .print-window {
+    display: block !important;
+  }
+  .print-hide,
+  .print-window ~ * {
+    display: none !important;
+  }
+  .print-paper {
+    width: 80mm;
+    box-shadow: none !important;
+  }
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { ReceiptText } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "cn";
 import type { BrandView } from "@/brands/types";
@@ -9,6 +10,7 @@ import type { RequestType } from "@/lib/service-board";
 import { BillSheet } from "./bill-sheet";
 import { BrandProvider, FOCUS_RING, RestaurantLogo } from "./bits";
 import { CartSheet } from "./cart-sheet";
+import { DigitalBillSheet } from "./digital-bill-sheet";
 import { ChatButton, ChatPanel } from "./chat-view";
 import { MenuView } from "./menu-view";
 import { Notice } from "./notice";
@@ -19,6 +21,7 @@ import { useKeyboardInset } from "./use-keyboard-inset";
 import { useOrders } from "./use-orders";
 import { NETWORK_ERROR, useService } from "./use-service";
 import { useTableChannel } from "./use-table-channel";
+import { useVisitBill } from "./use-visit-bill";
 
 type View = "menu" | "orders";
 type NoticeState = { id: number; title: string; detail?: string };
@@ -68,6 +71,9 @@ export function CustomerApp({
 
   const cart = useCart(token, menu);
   const orders = useOrders(token);
+  // C-13: the printed bill of this phone's visit.
+  const visitBill = useVisitBill(token, orders.data);
+  const [digitalOpen, setDigitalOpen] = useState(false);
   const { restaurant, settings, table } = menu;
   // Switches as of the last orders poll (every 5 s), so a switch turned off in
   // the admin panel disappears here without a reload.
@@ -147,6 +153,20 @@ export function CustomerApp({
   useEffect(() => {
     if (chatOnScreen && unread > 0) void markRead();
   }, [chatOnScreen, unread, markRead]);
+
+  // C-13: a newly printed bill opens by itself, but never on top of the
+  // cart, the chat or the bill request (it waits until they are closed, so
+  // nothing typed is interrupted). It counts as shown once closed.
+  const { fresh: billFresh, markShown: markBillShown } = visitBill;
+  const billAutoOpen = billFresh && !cartOpen && !chatVisible && !billOpen;
+  const openDigitalBill = useCallback(() => setDigitalOpen(true), []);
+  const setDigitalBillOpen = useCallback(
+    (next: boolean) => {
+      setDigitalOpen(next);
+      if (!next) markBillShown();
+    },
+    [markBillShown],
+  );
 
   // C-11. Call waiter: one tap. Request bill: confirm the total first.
   const { request, requests } = service;
@@ -269,12 +289,26 @@ export function CustomerApp({
       >
         <header className="flex items-center gap-3.5 px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-4">
           <RestaurantLogo logo={brand.logo} className="size-14" />
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <p className="font-display text-[1.625rem] leading-[1.1] font-semibold tracking-tight text-balance">
               {restaurant.name}
             </p>
             <p className="mt-1 text-[0.9375rem] font-medium text-(--brand-ink)">Table {table.label}</p>
           </div>
+          {visitBill.bill && (
+            <button
+              type="button"
+              onClick={openDigitalBill}
+              className={cn(
+                "flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-(--brand-soft) px-4 text-[0.9375rem] font-semibold text-(--brand-ink) transition active:scale-95",
+                FOCUS_RING,
+              )}
+            >
+              <ReceiptText className="size-[1.125rem]" aria-hidden />
+              Bill
+              <span className="sr-only"> B-{visitBill.bill.ref_no}</span>
+            </button>
+          )}
         </header>
 
         <div
@@ -308,6 +342,13 @@ export function CustomerApp({
             />
           </div>
           <div hidden={view !== "orders"}>
+            {visitBill.bill && (
+              <BillReady
+                refNo={visitBill.bill.ref_no}
+                ended={visitBill.ended}
+                onOpen={openDigitalBill}
+              />
+            )}
             <OrdersView
               data={orders.data}
               failed={orders.failed}
@@ -362,6 +403,8 @@ export function CustomerApp({
           />
         )}
 
+        <DigitalBillSheet open={digitalOpen || billAutoOpen} onOpenChange={setDigitalBillOpen} bill={visitBill.bill} />
+
         <CartSheet
           open={cartOpen}
           onOpenChange={setCartOpen}
@@ -389,6 +432,34 @@ export function CustomerApp({
         )}
       </div>
     </BrandProvider>
+  );
+}
+
+// C-13: the printed bill, one tap away at the top of "Your orders". After
+// the table closed, the phone keeps it here.
+function BillReady({ refNo, ended, onOpen }: { refNo: number; ended: boolean; onOpen: () => void }) {
+  return (
+    <div className="px-4 pt-5">
+      <div className="flex items-center gap-3.5 rounded-3xl bg-(--brand-soft) py-3.5 pr-3.5 pl-4">
+        <ReceiptText className="size-6 shrink-0 text-(--brand-ink)" aria-hidden />
+        <div className="min-w-0 flex-1">
+          <p className="text-[1rem] leading-tight font-semibold">Your bill B-{refNo}</p>
+          <p className="mt-0.5 text-[0.875rem] text-(--diner-muted)">
+            {ended ? "From your last visit. Thank you!" : "Printed by the restaurant."}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onOpen}
+          className={cn(
+            "h-11 shrink-0 rounded-2xl bg-(--brand) px-4 text-[0.9375rem] font-semibold text-(--brand-fg) transition active:scale-95",
+            FOCUS_RING,
+          )}
+        >
+          View bill
+        </button>
+      </div>
+    </div>
   );
 }
 

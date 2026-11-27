@@ -19,7 +19,7 @@ export async function getCounterStaff() {
   const supabase = await createClient();
   const [auth, staff] = await Promise.all([
     supabase.auth.getUser(),
-    supabase.from("staff").select("user_id, role, restaurant_id, restaurant:restaurants(settings)"),
+    supabase.from("staff").select("user_id, role, restaurant_id, restaurant:restaurants(settings, name, currency_symbol)"),
   ]);
   const user = auth.data.user;
   if (!user || staff.error) return null;
@@ -27,11 +27,14 @@ export async function getCounterStaff() {
   const row = staff.data.find((s) => s.user_id === user.id);
   if (!row || !row.restaurant || !isStaffRole(row.role)) return null;
   const role: StaffRole = row.role;
+  const settings = parseSettings(row.restaurant.settings);
   return {
     supabase,
     restaurantId: row.restaurant_id,
     role,
-    features: featuresOf(parseSettings(row.restaurant.settings)),
+    features: featuresOf(settings),
+    // Bills (K-11, K-12): name, currency, address, phone and time zone.
+    restaurant: { name: row.restaurant.name, currency_symbol: row.restaurant.currency_symbol, settings },
   };
 }
 

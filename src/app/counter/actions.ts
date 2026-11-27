@@ -16,8 +16,10 @@ import {
   tableToken,
   type OperationResult,
 } from "@/lib/counter/operations";
+import { closeBilled, findBill as findBillByNumber, prepareBill, visitTableToken } from "@/lib/counter/bills";
 import { COUNTER_SESSION_ERROR, getCounterStaff } from "@/lib/counter/session";
-import type { CounterResult } from "@/lib/counter/types";
+import type { BillFailure, BillResult, CloseBilledResult, CounterResult } from "@/lib/counter/types";
+import { parseBillNumber } from "@/lib/bill";
 import { messageBodySchema } from "@/lib/service-board";
 import { broadcastTableRefresh } from "@/lib/table-refresh";
 
@@ -51,6 +53,16 @@ const schemas = {
   seen: z.object({ requestId: z.uuid() }),
   reply: z.object({ visitId: z.uuid(), body: messageBodySchema }),
   thread: z.object({ visitId: z.uuid() }),
+  // K-11: the unserved orders the warning showed; a bill request to mark seen
+  // when printing from it.
+  printBill: z.object({
+    visitId: z.uuid(),
+    unservedOrderIds: z.array(z.uuid()).max(100),
+    requestId: z.uuid().optional(),
+  }),
+  // The orders on the printed bill.
+  closeBilled: z.object({ visitId: z.uuid(), orderIds: z.array(z.uuid()).max(500) }),
+  findBill: z.object({ query: z.string().max(40) }),
 };
 
 type Staff = NonNullable<Awaited<ReturnType<typeof getCounterStaff>>>;
@@ -120,4 +132,67 @@ export async function reply(input: unknown) {
 
 export async function readThread(input: unknown) {
   return run(schemas.thread, input, (s, d) => markThreadRead(s.supabase, d.visitId, s.features, new Date()));
+}
+
+// K-11 / K-12 bills. Same rules as above: session first, zod, staff client.
+
+async function runBill<S extends z.ZodType, R extends BillResult | CloseBilledResult>(
+  schema: S,
+  input: unknown,
+  operation: (staff: Staff, data: z.infer<S>) => Promise<R>,
+): Promise<R | BillFailure> {
+  const staff = await getCounterStaff();
+  if (!staff) return { ok: false, code: "session", error: COUNTER_SESSION_ERROR };
+  const parsed = schema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, code: "invalid", error: parsed.error.issues[0]?.message ?? "Invalid request." };
+  }
+  try {
+    return await operation(staff, parsed.data);
+  } catch (error) {
+    console.error(error);
+    return { ok: false, code: "error", error: "Something went wrong. Please try again." };
+  }
+}
+
+// Print bill: what to print, plus the digital bill token. An open table's
+// phones are told to refresh so the bill appears on them. Printing from a
+// bill request also marks that request seen (the bill is on its way).
+export async function printBill(input: unknown): Promise<BillResult> {
+  return runBill(schemas.printBill, input, async (s, d) => {
+    const result = await prepareBill(s.supabase, s.restaurant, d.visitId, d.unservedOrderIds, new Date());
+    if (!result.ok) return result;
+    if (d.requestId) await markRequestSeen(s.supabase, d.requestId, s.features, new Date());
+    if (result.bill.status === "open") {
+      after(async () => {
+        const qr = await visitTableToken(s.supabase, d.visitId);
+        if (qr) await broadcastTableRefresh(s.supabase, qr);
+      });
+    }
+    return result;
+  });
+}
+
+// "Close this table?" -> Yes after printing.
+export async function closeBilledTable(input: unknown): Promise<CloseBilledResult> {
+  return runBill(schemas.closeBilled, input, async (s, d) => {
+    const closed = await closeBilled(s.supabase, d.visitId, d.orderIds);
+    if (closed.ok && closed.tableId) {
+      const tableId = closed.tableId;
+      after(async () => {
+        const qr = await tableToken(s.supabase, tableId);
+        if (qr) await broadcastTableRefresh(s.supabase, qr);
+      });
+    }
+    return closed.ok ? { ok: true as const, served: closed.served } : closed;
+  });
+}
+
+// Find bill: "B-123" or "123", typed or scanned.
+export async function findBill(input: unknown): Promise<BillResult> {
+  return runBill(schemas.findBill, input, async (s, d) => {
+    const number = parseBillNumber(d.query);
+    if (number === null) return { ok: false as const, code: "invalid" as const, error: "Enter a bill number like B-123 or 123." };
+    return findBillByNumber(s.supabase, s.restaurantId, s.restaurant, number, new Date());
+  });
 }

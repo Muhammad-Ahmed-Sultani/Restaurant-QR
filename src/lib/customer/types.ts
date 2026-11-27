@@ -48,7 +48,14 @@ export type CustomerOrder = {
   items: CustomerOrderItem[];
 };
 
+// C-13: the printed bill of a visit (its digital bill is /b/{token}).
+export type BillRef = { token: string; ref_no: number; printed_at: string };
+
 export type OrdersResponse = {
+  /** The table's open visit, or null. The phone remembers it to find its bill after the table closes. */
+  visit_id: string | null;
+  /** Set once the counter printed this visit's bill. */
+  bill: BillRef | null;
   orders: CustomerOrder[];
   bill_total: number;
   settings: PublicSettings & { overdue_grace_minutes: number };
@@ -75,3 +82,24 @@ export type RequestsResponse = { requests: Record<RequestType, OpenRequest | nul
 export type CreateRequestResponse = { request: OpenRequest; created: boolean };
 
 export type ApiError = { error: string; unavailable_ids?: string[] };
+
+// GET /api/t/{token}/bill?visit={id}: the bill of a visit this phone was part of.
+export type VisitBillResponse = { bill: BillRef | null };
+
+// The digital bill page and its JSON (/b/{token}, /api/b/{token}). Only this
+// one bill: no ids, no other orders, no settings beyond what it shows.
+export type DigitalBill = {
+  restaurant: { name: string; slug: string; currency_symbol: string; address: string; phone: string };
+  ref_no: number;
+  table_label: string;
+  status: "open" | "closed";
+  /** "27 Nov 2026" and "9:05 pm" in the restaurant's time zone. */
+  date: string;
+  time: string;
+  lines: { name: string; price: number; quantity: number; amount: number }[];
+  total: number;
+  item_count: number;
+  payment_note: string;
+  /** Review and social buttons that are switched on and filled, in order. */
+  links: { kind: "google_review" | "instagram" | "tiktok" | "facebook" | "website"; label: string; url: string }[];
+};

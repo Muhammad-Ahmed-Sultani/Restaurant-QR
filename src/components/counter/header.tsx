@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { LayoutDashboard, LogOut, Sun, Volume2, VolumeX, WifiOff } from "lucide-react";
+import { LayoutDashboard, LogOut, ScanBarcode, Sun, Volume2, VolumeX, WifiOff } from "lucide-react";
 import { logout } from "@/app/login/actions";
 import { BrandMark } from "@/components/admin/brand-mark";
 import type { BrandView } from "@/brands/types";
@@ -51,6 +51,7 @@ export function CounterHeader({
   audio,
   onToggleSound,
   awake,
+  onFindBill,
 }: {
   restaurant: CounterRestaurant;
   logo: BrandView["logo"];
@@ -63,6 +64,8 @@ export function CounterHeader({
   audio: AudioStatus;
   onToggleSound: () => void;
   awake: boolean;
+  /** K-12: open Find bill (a barcode scan opens it too). */
+  onFindBill: () => void;
 }) {
   const chips = Object.keys(CHIP) as Attention[];
   return (
@@ -118,6 +121,10 @@ export function CounterHeader({
       </nav>
 
       <div className="flex items-center gap-1.5">
+        <CounterButton variant="ghost" className="h-11 px-3 text-[15px]" onClick={onFindBill} aria-label="Find bill">
+          <ScanBarcode aria-hidden />
+          <span className="hidden lg:inline">Find bill</span>
+        </CounterButton>
         <CounterButton
           variant="ghost"
           className={cn("h-11 px-3 text-[15px]", (!soundOn || audio === "blocked") && "text-(--late) hover:text-(--late)")}

@@ -69,7 +69,40 @@ export type CounterState = {
   server_now: string;
 };
 
-export type OpenOrderRef = { id: string; status: OrderStatus; total: number; summary: string };
+export type OpenOrderRef = { id: string; ref_no?: number; status: OrderStatus; total: number; summary: string };
+
+// K-11 / K-12: a bill as the counter prints it. Lines come from the order
+// line price snapshots in the database; identical items at the same price are
+// one line (src/lib/bill.ts).
+export type PrintableBill = {
+  visit_id: string;
+  ref_no: number;
+  status: "open" | "closed";
+  table_label: string;
+  /** Server time the bill was made (printed on the receipt). */
+  printed_at: string;
+  lines: { name: string; price: number; quantity: number; amount: number }[];
+  total: number;
+  item_count: number;
+  /** The orders on this bill: "Close this table?" checks the table still has exactly these. */
+  order_ids: string[];
+  /** Orders on the bill that are not served yet. */
+  unserved: OpenOrderRef[];
+  restaurant: { name: string; currency_symbol: string; address: string; phone: string; timezone: string };
+  /** The digital bill (receipt QR), or null while the bill has never been printed. */
+  url: string | null;
+};
+
+// Result of the bill actions (print, find, close after print).
+//   unserved     -> Print needs the warning for these orders first (full, current list)
+//   bill_changed -> the table's orders changed after printing: not closed
+//   not_found    -> no such bill in this restaurant
+export type BillFailure =
+  | { ok: false; code: "session" | "invalid" | "conflict" | "not_found" | "error"; error: string }
+  | { ok: false; code: "unserved"; error: string; unserved: OpenOrderRef[] }
+  | { ok: false; code: "bill_changed"; error: string; added: OpenOrderRef[]; removed: OpenOrderRef[] };
+export type BillResult = { ok: true; bill: PrintableBill } | BillFailure;
+export type CloseBilledResult = { ok: true; served: number } | BillFailure;
 
 // Result of every counter server action.
 //   session     -> not signed in (or not staff): go to /login
