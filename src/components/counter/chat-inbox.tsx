@@ -2,12 +2,11 @@
 
 import { ArrowLeft, MessagesSquare, SendHorizontal } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { Button } from "@/components/ui/button";
 import { formatSince } from "@/lib/counter-board";
 import type { CounterMessage } from "@/lib/counter/types";
 import { MESSAGE_MAX, type ChatThread } from "@/lib/service-board";
 import { cn } from "@/lib/utils";
-import { ClockTime, EmptyState } from "./bits";
+import { ClockTime, CounterButton, EmptyState } from "./bits";
 
 export type Thread = ChatThread<CounterMessage>;
 
@@ -51,8 +50,8 @@ export function ChatInbox({
               type="button"
               onClick={() => onSelect(thread.visit_id)}
               className={cn(
-                "flex w-full items-center gap-3 rounded-xl bg-(--ticket) p-3.5 text-left shadow-[0_1px_0_var(--rail-deep)] outline-none transition-colors hover:bg-white/70 focus-visible:ring-3 focus-visible:ring-primary",
-                thread.unread > 0 && "ring-2 ring-primary",
+                "flex w-full items-center gap-3 rounded-2xl bg-(--surface) p-3.5 text-left shadow-[0_1px_0_var(--line)] outline-none transition-colors hover:bg-white/70 focus-visible:ring-3 focus-visible:ring-(--ink)",
+                thread.unread > 0 && "ring-2 ring-(--ink)",
               )}
             >
               <span className="font-counter-tight w-14 shrink-0 text-center text-3xl leading-none font-bold">
@@ -71,7 +70,7 @@ export function ChatInbox({
                 </span>
               </span>
               {thread.unread > 0 && (
-                <span className="font-counter-tight grid h-7 min-w-7 shrink-0 place-items-center rounded-full bg-primary px-2 text-lg font-bold text-primary-foreground">
+                <span className="font-counter-tight grid h-7 min-w-7 shrink-0 place-items-center rounded-full bg-(--ink) px-2 text-lg font-bold text-white">
                   {thread.unread}
                   <span className="sr-only"> unread</span>
                 </span>
@@ -123,13 +122,13 @@ function ThreadView({
   return (
     <section
       aria-label={`Chat with table ${thread.table_label}`}
-      className="flex max-h-[calc(100dvh-14rem)] min-h-[22rem] flex-col overflow-hidden rounded-xl bg-(--ticket) shadow-[0_1px_0_var(--rail-deep),0_6px_18px_-10px_rgb(26_34_48/0.35)]"
+      className="flex h-full min-h-[18rem] flex-col overflow-hidden rounded-2xl bg-(--surface) shadow-[0_1px_0_var(--line),0_6px_18px_-10px_rgb(26_34_48/0.35)]"
     >
-      <header className="flex items-center gap-2 border-b border-(--rule) px-2 py-2">
-        <Button variant="ghost" className="h-11 gap-1.5 px-2.5 text-base" onClick={onBack}>
-          <ArrowLeft className="size-5" aria-hidden />
+      <header className="flex items-center gap-2 border-b border-(--line) px-2 py-2">
+        <CounterButton variant="ghost" className="h-11 px-2.5 text-base" onClick={onBack}>
+          <ArrowLeft aria-hidden />
           All chats
-        </Button>
+        </CounterButton>
         <h3 className="font-counter-tight ml-auto pr-2 text-3xl leading-none font-bold">{thread.table_label}</h3>
       </header>
 
@@ -141,7 +140,7 @@ function ThreadView({
               <p
                 className={cn(
                   "rounded-2xl px-3.5 py-2 text-base leading-snug break-words whitespace-pre-wrap",
-                  staff ? "rounded-br-md bg-(--ink) text-white" : "rounded-bl-md bg-(--rail) text-(--ink)",
+                  staff ? "rounded-br-md bg-(--ink) text-white" : "rounded-bl-md bg-(--board) text-(--ink)",
                 )}
               >
                 {message.body}
@@ -156,7 +155,7 @@ function ThreadView({
         })}
       </ol>
 
-      <form onSubmit={submit} className="flex items-end gap-2 border-t border-(--rule) p-2.5">
+      <form onSubmit={submit} className="flex items-end gap-2 border-t border-(--line) p-2.5">
         <label htmlFor={`reply-${thread.visit_id}`} className="sr-only">
           Reply to table {thread.table_label}
         </label>
@@ -169,12 +168,12 @@ function ThreadView({
           onKeyDown={onKeyDown}
           placeholder="Reply… (Enter sends)"
           aria-invalid={tooLong || undefined}
-          className="max-h-28 min-h-12 flex-1 resize-none rounded-lg border-2 border-(--rail-deep) bg-white px-3 py-2.5 text-base leading-snug outline-none field-sizing-content focus-visible:border-primary aria-invalid:border-(--late)"
+          className="max-h-28 min-h-12 flex-1 resize-none rounded-lg border-2 border-(--line-strong) bg-white px-3 py-2.5 text-base leading-snug outline-none field-sizing-content focus-visible:border-(--ink) aria-invalid:border-(--late)"
         />
-        <Button type="submit" className="h-12 gap-1.5 px-4 text-base font-semibold" disabled={sending || !trimmed || tooLong}>
-          <SendHorizontal className="size-5" aria-hidden />
+        <CounterButton type="submit" pending={sending} pendingLabel="Sending" disabled={!trimmed || tooLong}>
+          <SendHorizontal aria-hidden />
           Send
-        </Button>
+        </CounterButton>
       </form>
       {tooLong && (
         <p className="px-3 pb-2 text-sm font-medium text-(--late)">

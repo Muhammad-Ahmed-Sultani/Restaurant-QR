@@ -73,6 +73,14 @@ export async function proxy(request: NextRequest) {
   return response;
 }
 
+// Server Action POSTs (header "next-action") skip the proxy: every counter
+// and admin action checks the session itself (getUser()), so checking it here
+// too only doubled the wait on every button. Page loads still go through here.
+// (Next reads this config statically: keep it literal, no shared variables.)
 export const config = {
-  matcher: ["/login", "/counter/:path*", "/admin/:path*"],
+  matcher: [
+    { source: "/login", missing: [{ type: "header", key: "next-action" }] },
+    { source: "/counter/:path*", missing: [{ type: "header", key: "next-action" }] },
+    { source: "/admin/:path*", missing: [{ type: "header", key: "next-action" }] },
+  ],
 };

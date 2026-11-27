@@ -8,7 +8,7 @@
 // "server-only" import and no Next.js APIs here.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/database.types";
-import { bumpedReadyAt, readyAtFor } from "@/lib/counter-board";
+import { addedReadyAt, readyAtFor } from "@/lib/counter-board";
 import type { OrderStatus } from "@/lib/order-status";
 import { enabledRequestTypes, REQUEST_TYPES, type RequestType } from "@/lib/service-board";
 import { parseSettings, type RestaurantSettings } from "@/lib/settings";
@@ -24,8 +24,14 @@ import type {
 
 type Client = SupabaseClient<Database>;
 
-/** Success also carries the table's QR token, for the customer "refresh" broadcast. */
-export type OperationResult = (CounterResult & { ok: false }) | { ok: true; token: string | null; ready_at?: string; cancelled?: number };
+/**
+ * Success also says which table changed, for the customer "refresh"
+ * broadcast: its QR token when the write returned it, otherwise the table id
+ * (the token is then looked up after the response has been sent).
+ */
+export type OperationResult =
+  | (CounterResult & { ok: false })
+  | { ok: true; token?: string | null; tableId?: string | null; ready_at?: string; cancelled?: number };
 
 const GENERIC = "Something went wrong. Please try again.";
 const conflict = (error: string): OperationResult => ({ ok: false, code: "conflict", error });
@@ -34,7 +40,7 @@ const disabled = (error: string): OperationResult => ({ ok: false, code: "disabl
 export const CHAT_OFF = "Chat is switched off for this restaurant.";
 export const REQUESTS_OFF = "Waiter and bill requests are switched off for this restaurant.";
 
-const featuresOf = (settings: RestaurantSettings): CounterFeatures => ({
+export const featuresOf = (settings: RestaurantSettings): CounterFeatures => ({
   chat: settings.chat_enabled,
   waiter: settings.call_waiter_enabled,
   bill: settings.request_bill_enabled,
@@ -92,61 +98,68 @@ function toCounterOrder(row: OrderRow): CounterOrder {
   };
 }
 
-// The whole dashboard in two rounds of reads. `now` is the server clock for countdowns.
+// The whole dashboard in ONE round of parallel reads (a refresh follows every
+// action). `now` is the server clock for countdowns. Requests and messages are
+// read without waiting for the settings and dropped below when a switch is off.
 export async function loadCounterState(client: Client, restaurantId: string, now: Date): Promise<CounterState> {
-  const [restaurant, visits] = await Promise.all([
-    client
-      .from("restaurants")
-      .select("id, name, slug, currency_symbol, settings")
-      .eq("id", restaurantId)
-      .single(),
+  const [restaurant, visits, openVisitOrders, unservedOrders, openRequests, openMessages] = await Promise.all([
+    client.from("restaurants").select("id, name, slug, currency_symbol, settings").eq("id", restaurantId).single(),
     client
       .from("visits")
       .select("id, table_id, opened_at, table:tables(label)")
       .eq("restaurant_id", restaurantId)
       .eq("status", "open")
       .order("opened_at"),
-  ]);
-  if (restaurant.error || visits.error) throw new Error("Could not read the counter state.");
-
-  const { settings: storedSettings, ...brand } = restaurant.data;
-  const settings = parseSettings(storedSettings);
-  const features = featuresOf(settings);
-  const types = enabledTypes(features);
-
-  // Every order of an open visit, plus anything still unserved anywhere.
-  const visitIds = visits.data.map((v) => v.id);
-  const filter = ["status.in.(pending,accepted)", ...(visitIds.length ? [`visit_id.in.(${visitIds.join(",")})`] : [])];
-  const [orders, requests, messages] = await Promise.all([
+    // Every order of an open visit ...
+    client
+      .from("orders")
+      .select(`${ORDER_COLUMNS}, visit:visits!inner(status)`)
+      .eq("restaurant_id", restaurantId)
+      .eq("visit.status", "open")
+      .order("created_at")
+      .order("created_at", { referencedTable: "order_items" }),
+    // ... plus anything still unserved anywhere, so nothing unserved can hide.
     client
       .from("orders")
       .select(ORDER_COLUMNS)
       .eq("restaurant_id", restaurantId)
-      .or(filter.join(","))
+      .in("status", ["pending", "accepted"])
       .order("created_at")
       .order("created_at", { referencedTable: "order_items" }),
-    // Open waiter/bill requests of the enabled types (K-07).
-    types.length
-      ? client
-          .from("service_requests")
-          .select("id, visit_id, table_id, type, created_at, table:tables(label)")
-          .eq("restaurant_id", restaurantId)
-          .eq("status", "open")
-          .in("type", types)
-          .order("created_at")
-      : null,
+    // Open waiter/bill requests (K-07).
+    client
+      .from("service_requests")
+      .select("id, visit_id, table_id, type, created_at, table:tables(label)")
+      .eq("restaurant_id", restaurantId)
+      .eq("status", "open")
+      .order("created_at"),
     // Chat of every open visit (K-08).
-    features.chat && visitIds.length
-      ? client
-          .from("messages")
-          .select("id, visit_id, sender, body, created_at, read_by_staff_at")
-          .eq("restaurant_id", restaurantId)
-          .in("visit_id", visitIds)
-          .order("created_at")
-          .order("id")
-      : null,
+    client
+      .from("messages")
+      .select("id, visit_id, sender, body, created_at, read_by_staff_at, visit:visits!inner(status)")
+      .eq("restaurant_id", restaurantId)
+      .eq("visit.status", "open")
+      .order("created_at")
+      .order("id"),
   ]);
-  if (orders.error || requests?.error || messages?.error) throw new Error("Could not read the orders.");
+  if (restaurant.error || visits.error || openVisitOrders.error || unservedOrders.error || openRequests.error || openMessages.error) {
+    throw new Error("Could not read the counter state.");
+  }
+
+  const { settings: storedSettings, ...brand } = restaurant.data;
+  const settings = parseSettings(storedSettings);
+  const features = featuresOf(settings);
+  const types: readonly string[] = enabledTypes(features);
+
+  const byId = new Map<string, OrderRow>();
+  for (const row of [...(openVisitOrders.data as unknown as OrderRow[]), ...(unservedOrders.data as unknown as OrderRow[])]) {
+    byId.set(row.id, row);
+  }
+  const orders = [...byId.values()].sort(
+    (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.localeCompare(b.id),
+  );
+  const requests = openRequests.data.filter((r) => types.includes(r.type));
+  const messages = features.chat ? openMessages.data : [];
 
   return {
     restaurant: brand,
@@ -157,9 +170,9 @@ export async function loadCounterState(client: Client, restaurantId: string, now
       table_label: v.table?.label ?? "?",
       opened_at: v.opened_at,
     })),
-    orders: (orders.data as unknown as OrderRow[]).map(toCounterOrder),
+    orders: orders.map(toCounterOrder),
     features,
-    requests: (requests?.data ?? []).flatMap((r): CounterRequest[] =>
+    requests: requests.flatMap((r): CounterRequest[] =>
       (REQUEST_TYPES as readonly string[]).includes(r.type)
         ? [
             {
@@ -173,7 +186,7 @@ export async function loadCounterState(client: Client, restaurantId: string, now
           ]
         : [],
     ),
-    messages: (messages?.data ?? []).map(
+    messages: messages.map(
       (m): CounterMessage => ({
         id: m.id,
         visit_id: m.visit_id,
@@ -230,14 +243,16 @@ export function acceptOrder(client: Client, orderId: string, minutes: number, no
   });
 }
 
-// +5 min: only if ready_at is still exactly what the screen showed, so a double
-// tap or a second screen adds five minutes once, never twice.
-export function bumpOrder(client: Client, orderId: string, shownReadyAt: string) {
+// Add time (+2, +5, +10 or Other): only if ready_at is still exactly what the
+// screen showed, so a double tap or a second screen adds the time once, never
+// twice. New ready_at = later of now (server clock) and the shown ready_at,
+// plus the minutes: on a late order the time counts from now.
+export function addTimeToOrder(client: Client, orderId: string, shownReadyAt: string, minutes: number, now: Date) {
   return transition(
     client,
     orderId,
     "accepted",
-    { ready_at: bumpedReadyAt(shownReadyAt).toISOString() },
+    { ready_at: addedReadyAt(shownReadyAt, minutes, now).toISOString() },
     { readyAt: shownReadyAt },
   );
 }
@@ -297,10 +312,11 @@ export async function closeVisit(client: Client, visitId: string, cancelOrderIds
   }
 
   const result = data as { table_id?: string; cancelled?: number } | null;
-  return { ok: true, token: result?.table_id ? await tableToken(client, result.table_id) : null, cancelled: result?.cancelled ?? 0 };
+  return { ok: true, tableId: result?.table_id ?? null, cancelled: result?.cancelled ?? 0 };
 }
 
-async function tableToken(client: Client, tableId: string): Promise<string | null> {
+/** The QR token of a table (for the refresh broadcast), or null. */
+export async function tableToken(client: Client, tableId: string): Promise<string | null> {
   const { data } = await client.from("tables").select("qr_token").eq("id", tableId).maybeSingle();
   return data?.qr_token ?? null;
 }
@@ -322,9 +338,9 @@ export async function markRequestSeen(
     .eq("id", requestId)
     .eq("status", "open")
     .in("type", types)
-    .select("table_id");
+    .select("table:tables(qr_token)");
   if (error) return { ok: false, code: "error", error: GENERIC };
-  if (data[0]) return { ok: true, token: await tableToken(client, data[0].table_id) };
+  if (data[0]) return { ok: true, token: data[0].table?.qr_token ?? null };
 
   const { data: current } = await client
     .from("service_requests")
@@ -349,16 +365,16 @@ export async function sendStaffMessage(
   features: CounterFeatures,
 ): Promise<OperationResult> {
   if (!features.chat) return disabled(CHAT_OFF);
-  const { error } = await client
+  const { data, error } = await client
     .from("messages")
-    .insert({ restaurant_id: restaurantId, visit_id: visitId, sender: "staff", body });
+    .insert({ restaurant_id: restaurantId, visit_id: visitId, sender: "staff", body })
+    .select("visit:visits(table_id)");
   if (error) {
     if (error.message === "visit_not_open") return conflict("This table was closed, so the message was not sent.");
     if (error.code === "23503" || error.code === "42501") return conflict("This table visit no longer exists.");
     return { ok: false, code: "error", error: GENERIC };
   }
-  const { data: visit } = await client.from("visits").select("table_id").eq("id", visitId).maybeSingle();
-  return { ok: true, token: visit ? await tableToken(client, visit.table_id) : null };
+  return { ok: true, tableId: data[0]?.visit?.table_id ?? null };
 }
 
 // K-08: the thread is on screen, so the table's messages are read by staff.
@@ -376,5 +392,5 @@ export async function markThreadRead(
     .eq("sender", "customer")
     .is("read_by_staff_at", null);
   if (error) return { ok: false, code: "error", error: GENERIC };
-  return { ok: true, token: null };
+  return { ok: true };
 }

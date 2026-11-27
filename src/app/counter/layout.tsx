@@ -17,11 +17,11 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export const viewport: Viewport = { themeColor: "#dfe3e8" };
+export const viewport: Viewport = { themeColor: "#ffffff" };
 
 export default function CounterLayout({ children }: { children: ReactNode }) {
   return (
-    <div className={`${body.variable} ${condensed.variable} counter flex min-h-dvh flex-1 flex-col bg-(--rail) text-(--ink)`}>
+    <div className={`${body.variable} ${condensed.variable} counter flex min-h-dvh flex-1 flex-col bg-(--board) text-(--ink)`}>
       {children}
       <Toaster theme="light" position="bottom-center" richColors closeButton toastOptions={{ className: "text-base" }} />
     </div>

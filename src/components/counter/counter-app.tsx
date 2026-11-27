@@ -1,42 +1,38 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
-import { Armchair, BellRing, ChefHat, Inbox, MessagesSquare } from "lucide-react";
+import { BellRing, ChefHat, Inbox, MessagesSquare, Armchair } from "lucide-react";
 import { toast } from "sonner";
-import { accept, bump, cancel, closeTable, readThread, reject, reply, seenRequest, serve } from "@/app/counter/actions";
+import { accept, addTime, cancel, closeTable, readThread, reject, reply, seenRequest, serve } from "@/app/counter/actions";
 import type { BrandView } from "@/brands/types";
-import {
-  detectCustomerCancels,
-  detectNewPending,
-  inProgress,
-  newOrders,
-  visitSummaries,
-  type VisitSummary,
-} from "@/lib/counter-board";
+import { activeAlarms, alarmCauses, waitingSummary, type AlarmKind } from "@/lib/alarms";
+import { detectCustomerCancels, inProgress, isOverdue, newOrders, visitSummaries, type VisitSummary } from "@/lib/counter-board";
 import type { CounterOrder, CounterRequest, CounterResult, CounterState, OpenOrderRef } from "@/lib/counter/types";
-import { chatThreads, detectNew, sortRequests } from "@/lib/service-board";
+import { chatThreads, detectNew, sortRequests, type RequestType } from "@/lib/service-board";
 import type { StaffRole } from "@/lib/staff-roles";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "./bits";
 import { ChatInbox } from "./chat-inbox";
-import { CloseTableDialog, type CloseRequest } from "./close-table-dialog";
-import { ConnectionBanner, CounterHeader, linkState } from "./header";
-import { RequestsStrip } from "./requests-strip";
+import { CloseTableDialog, type CloseRequest } from "./dialogs";
+import { AlertBars, CounterHeader, linkState, type Attention } from "./header";
+import { RequestRow, TableRow } from "./service";
 import { StartShift } from "./start-shift";
-import { TableCard } from "./table-card";
-import { NewOrderTicket, ProgressTicket } from "./tickets";
+import { CookingCard, NewOrderCard } from "./tickets";
+import { useAlarmSound } from "./use-alarm-sound";
 import { useCounterState } from "./use-counter-state";
 import { useShift } from "./use-shift";
+import { usePointerFreeze, useStableList } from "./use-stable-list";
 
-// Narrow screens show one area at a time; "side" is the third column, which
-// shows either the open tables or the chat inbox (on wide screens too).
-type Pane = "new" | "progress" | "side";
+// Narrow screens (tablet) show one area at a time.
+type Pane = "new" | "cooking" | "requests" | "tables" | "chat";
 type Side = "tables" | "chat";
 const OFFLINE_ERROR = "Could not reach the server. Check the connection and try again.";
-const WIDE = "(min-width: 80rem)"; // Tailwind xl: three columns side by side
+const WIDE = "(min-width: 80rem)"; // Tailwind xl: all areas side by side
 
 const summary = (o: CounterOrder) => o.items.map((i) => `${i.quantity}× ${i.name}`).join(", ");
 const openRef = (o: CounterOrder): OpenOrderRef => ({ id: o.id, status: o.status, total: o.total, summary: summary(o) });
+const clock = (iso: string | undefined | null) =>
+  iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
 
 function useMediaQuery(query: string): boolean {
   return useSyncExternalStore(
@@ -46,7 +42,7 @@ function useMediaQuery(query: string): boolean {
       return () => list.removeEventListener("change", onChange);
     },
     () => window.matchMedia(query).matches,
-    () => false,
+    () => true,
   );
 }
 
@@ -61,6 +57,17 @@ function usePageVisible(): boolean {
   );
 }
 
+// What a placeholder says when an item left its list while staff were using
+// it and this screen did not do it (another screen, the customer).
+function goneText(order: CounterOrder | undefined): string {
+  if (!order) return "Handled";
+  if (order.status === "accepted") return "Accepted";
+  if (order.status === "served") return "Served";
+  if (order.status === "rejected") return "Rejected";
+  if (order.status === "cancelled") return order.cancelled_by === "customer" ? "Cancelled by the table" : "Cancelled";
+  return "Handled";
+}
+
 export function CounterApp({
   initial,
   staff,
@@ -72,85 +79,138 @@ export function CounterApp({
   brand: BrandView;
 }) {
   const shift = useShift();
-  const [freshIds, setFreshIds] = useState<ReadonlySet<string>>(new Set());
-  const [freshRequests, setFreshRequests] = useState<ReadonlySet<string>>(new Set());
-  // Every order id known so far. Orders already there when the page loads, or
-  // that arrive before "Start shift", never ring. Same for requests and
-  // customer messages (their own sound).
-  const seen = useRef<Set<string>>(new Set(initial.orders.map((o) => o.id)));
-  const seenService = useRef<Set<string>>(
-    new Set([...initial.requests.map((r) => r.id), ...initial.messages.map((m) => m.id)]),
-  );
-  const startedRef = useRef(false);
-  const { chime, ping } = shift;
+  // Actions waiting for the server, by key (order id, request id, "visit:<id>",
+  // "reply:<visit id>") with the text their button shows. An order or request
+  // in here does not ring: the alarm stops at the tap.
+  const [pending, setPending] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const pendingKeys = useRef(new Set<string>());
+  // What this screen did to items that then left their list ("Served").
+  const [done, setDone] = useState<ReadonlyMap<string, string>>(() => new Map());
+  // Customer messages already known: only genuinely new ones make the chat sound.
+  const seenMessages = useRef(new Set(initial.messages.map((m) => m.id)));
+  const chatSound = useRef<() => void>(() => {});
 
-  const onChange = useCallback(
-    (previous: CounterState, next: CounterState) => {
-      const { fresh, seen: nextSeen } = detectNewPending(seen.current, next.orders);
-      seen.current = nextSeen;
-      if (fresh.length > 0 && startedRef.current) {
-        chime(fresh.length);
-        setFreshIds(new Set(fresh));
-      }
-      for (const order of detectCustomerCancels(previous.orders, next.orders)) {
-        toast.info(`Table ${order.table_label} cancelled their new order.`, { duration: 8_000 });
-      }
-
-      // K-07, K-08: one service sound per new request and per new customer message.
-      const requests = detectNew(seenService.current, next.requests);
-      const messages = detectNew(requests.seen, next.messages, (m) => m.sender === "customer");
-      seenService.current = messages.seen;
-      const count = requests.fresh.length + messages.fresh.length;
-      if (count > 0 && startedRef.current) {
-        ping(count);
-        if (requests.fresh.length > 0) setFreshRequests(new Set(requests.fresh));
-      }
-    },
-    [chime, ping],
-  );
+  const onChange = useCallback((previous: CounterState, next: CounterState) => {
+    for (const order of detectCustomerCancels(previous.orders, next.orders)) {
+      toast.info(`Table ${order.table_label} cancelled their new order.`, { duration: 8_000 });
+    }
+    const messages = detectNew(seenMessages.current, next.messages, (m) => m.sender === "customer");
+    seenMessages.current = messages.seen;
+    if (messages.fresh.length > 0) chatSound.current();
+  }, []);
 
   const { data, now, connection, online, fetchFailed, refresh, patchOrder, patchState, toLogin } = useCounterState(
     initial,
     onChange,
   );
+
+  // Alarms follow the state (src/lib/alarms.ts).
+  // While a table is being closed, its orders and requests stop ringing too.
+  const handling = useMemo(() => {
+    const ids = new Set(pending.keys());
+    const closing = new Set([...pending.keys()].filter((k) => k.startsWith("visit:")).map((k) => k.slice(6)));
+    if (closing.size > 0) {
+      for (const o of data.orders) if (closing.has(o.visit_id)) ids.add(o.id);
+      for (const r of data.requests) if (closing.has(r.visit_id)) ids.add(r.id);
+    }
+    return ids;
+  }, [pending, data.orders, data.requests]);
+  const causes = useMemo(() => alarmCauses(data, now, handling), [data, now, handling]);
+  const activeKey = (["new", "late", "service"] as const).filter((k) => causes[k].length > 0).join(",");
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a new Set only when the active kinds change
+  const active = useMemo(() => activeAlarms(causes), [activeKey]);
+  const sound = useAlarmSound(active, shift.muted);
+  useEffect(() => {
+    chatSound.current = sound.queueChat;
+  }, [sound.queueChat]);
+  const ringing = useMemo(() => new Set<string>([...causes.new, ...causes.late, ...causes.service]), [causes]);
+  const waiting = waitingSummary(causes);
+
   const [pane, setPane] = useState<Pane>("new");
   const [side, setSide] = useState<Side>("tables");
   const [selectedVisit, setSelectedVisit] = useState<string | null>(null);
-  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [closeRequest, setCloseRequest] = useState<CloseRequest | null>(null);
   const wide = useMediaQuery(WIDE);
   const pageVisible = usePageVisible();
 
   const symbol = data.restaurant.currency_symbol;
   const chatOn = data.features.chat;
+  const requestsOn = data.features.waiter || data.features.bill;
   const sideView: Side = chatOn ? side : "tables";
-  const pending = useMemo(() => newOrders(data.orders), [data.orders]);
+  const fresh = useMemo(() => newOrders(data.orders), [data.orders]);
   const cooking = useMemo(() => inProgress(data.orders, now), [data.orders, now]);
   const tables = useMemo(() => visitSummaries(data.visits, data.orders), [data.visits, data.orders]);
   const totals = useMemo(() => new Map(tables.map((t) => [t.id, t.total])), [tables]);
   const requests = useMemo(() => sortRequests(data.requests), [data.requests]);
+  const requestTypes = useMemo(() => {
+    const byVisit = new Map<string, RequestType[]>();
+    for (const r of data.requests) byVisit.set(r.visit_id, [...(byVisit.get(r.visit_id) ?? []), r.type]);
+    return byVisit;
+  }, [data.requests]);
   const threads = useMemo(() => chatThreads(data.visits, data.messages), [data.visits, data.messages]);
   const unreadByVisit = useMemo(() => new Map(threads.map((t) => [t.visit_id, t.unread])), [threads]);
   const unreadTotal = threads.reduce((n, t) => n + t.unread, 0);
   const selected = threads.find((t) => t.visit_id === selectedVisit) ?? null;
   const link = linkState(online, connection, fetchFailed);
+  const ordersById = useMemo(() => new Map(data.orders.map((o) => [o.id, o])), [data.orders]);
 
-  // Runs one counter action: one at a time per order/table, friendly errors,
-  // and always a refetch afterwards so every screen converges on the truth.
-  async function act(key: string, call: () => Promise<CounterResult>, onOk?: (r: CounterResult & { ok: true }) => void) {
-    if (busy.has(key)) return null;
-    setBusy((b) => new Set(b).add(key));
+  // Lists stay still under the pointer (src/lib/stable-order.ts).
+  const freezeNew = usePointerFreeze();
+  const freezeCooking = usePointerFreeze();
+  const freezeSide = usePointerFreeze();
+  const newList = useStableList(fresh, freezeNew.frozen);
+  const cookingList = useStableList(cooking, freezeCooking.frozen);
+  const requestList = useStableList(requests, freezeSide.frozen);
+  const tableList = useStableList(tables, freezeSide.frozen);
+
+  // Installable app (phase 6): the manifest link, with the restaurant's brand
+  // slug and name in the URL (browsers fetch manifests without cookies).
+  // Added to <head> here because browsers only read it there.
+  const manifestUrl = `/api/counter/manifest?${new URLSearchParams({ brand: data.restaurant.slug, name: data.restaurant.name })}`;
+  useEffect(() => {
+    const link = document.createElement("link");
+    link.rel = "manifest";
+    link.href = manifestUrl;
+    document.head.appendChild(link);
+    return () => link.remove();
+  }, [manifestUrl]);
+
+  // Background tab / installed app: the count of what is ringing in the title and on the app icon.
+  const ringingCount = causes.new.length + causes.late.length + causes.service.length;
+  useEffect(() => {
+    document.title = ringingCount > 0 ? `(${ringingCount}) Counter · ${data.restaurant.name}` : `Counter · ${data.restaurant.name}`;
+    const nav = navigator as Navigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+    if (ringingCount > 0) void nav.setAppBadge?.(ringingCount).catch(() => {});
+    else void nav.clearAppBadge?.().catch(() => {});
+  }, [ringingCount, data.restaurant.name]);
+
+  // Runs one counter action. The button shows the action at once (and its
+  // alarm stops), one action at a time per order/table, friendly errors (the
+  // alarm comes back if it failed), and always a refetch afterwards so every
+  // screen converges on the truth.
+  async function act(
+    key: string,
+    label: string,
+    call: () => Promise<CounterResult>,
+    onOk?: (r: CounterResult & { ok: true }) => string | void,
+  ): Promise<CounterResult | null> {
+    if (pendingKeys.current.has(key)) return null;
+    pendingKeys.current.add(key);
+    setPending((p) => new Map(p).set(key, label));
     let result: CounterResult;
     try {
       result = await call();
     } catch {
       result = { ok: false, code: "error", error: OFFLINE_ERROR };
     }
-    if (result.ok) onOk?.(result);
-    else if (result.code === "session") toLogin();
+    if (result.ok) {
+      const text = onOk?.(result);
+      if (text) setDone((d) => new Map(d).set(key, text));
+    } else if (result.code === "session") toLogin();
     else if (result.code !== "open_orders") toast.error(result.error);
-    setBusy((b) => {
-      const next = new Set(b);
+    pendingKeys.current.delete(key);
+    setPending((p) => {
+      const next = new Map(p);
       next.delete(key);
       return next;
     });
@@ -158,7 +218,40 @@ export function CounterApp({
     return result;
   }
 
-  const done = (id: string, patch: Partial<CounterOrder>) => () => patchOrder(id, patch);
+  const acceptOrder = (order: CounterOrder, minutes: number) =>
+    void act(order.id, "Accepting", () => accept({ orderId: order.id, minutes }), (r) => {
+      patchOrder(order.id, {
+        status: "accepted",
+        ready_at: r.ready_at ?? null,
+        accepted_at: r.ready_at ? new Date(Date.parse(r.ready_at) - minutes * 60_000).toISOString() : null,
+      });
+      return `Accepted, ready ${clock(r.ready_at)}`;
+    });
+  const rejectOrder = (order: CounterOrder) =>
+    void act(order.id, "Rejecting", () => reject({ orderId: order.id }), () => {
+      patchOrder(order.id, { status: "rejected" });
+      return "Rejected";
+    });
+  const serveOrder = (order: CounterOrder) =>
+    void act(order.id, "Serving", () => serve({ orderId: order.id }), () => {
+      patchOrder(order.id, { status: "served", served_at: new Date(now).toISOString() });
+      return "Served";
+    });
+  const cancelOrder = (order: CounterOrder) =>
+    void act(order.id, "Cancelling", () => cancel({ orderId: order.id, expected: "accepted" }), () => {
+      patchOrder(order.id, { status: "cancelled", cancelled_by: "staff" });
+      return "Cancelled";
+    });
+  const addOrderTime = (order: CounterOrder, minutes: number) =>
+    order.ready_at &&
+    void act(order.id, `Adding ${minutes} min`, () => addTime({ orderId: order.id, minutes, readyAt: order.ready_at! }), (r) => {
+      patchOrder(order.id, { ready_at: r.ready_at ?? order.ready_at });
+    });
+  const markSeen = (request: CounterRequest) =>
+    void act(request.id, "Seen", () => seenRequest({ requestId: request.id }), () => {
+      patchState((state) => ({ ...state, requests: state.requests.filter((r) => r.id !== request.id) }));
+      return "Seen";
+    });
 
   function requestClose(visit: VisitSummary) {
     const unserved = visit.unserved.map(openRef);
@@ -174,7 +267,7 @@ export function CounterApp({
   // the dialog was open), it refuses and the dialog shows the new list.
   async function closeVisit(request: CloseRequest) {
     const cancelOrderIds = request.orders.map((o) => o.id);
-    const result = await act(`visit:${request.visitId}`, () => closeTable({ visitId: request.visitId, cancelOrderIds }));
+    const result = await act(`visit:${request.visitId}`, "Closing", () => closeTable({ visitId: request.visitId, cancelOrderIds }), () => "Closed");
     if (!result) return;
     if (result.ok) {
       setCloseRequest(null);
@@ -192,17 +285,17 @@ export function CounterApp({
   function openChat(visitId: string | null) {
     setSelectedVisit(visitId);
     setSide("chat");
-    setPane("side");
+    setPane("chat");
   }
 
   async function sendReply(visitId: string, body: string): Promise<boolean> {
-    const result = await act(`reply:${visitId}`, () => reply({ visitId, body }));
+    const result = await act(`reply:${visitId}`, "Sending", () => reply({ visitId, body }));
     return result?.ok === true;
   }
 
   // K-08: a thread counts as read only while it is really on screen: chat
-  // column showing, this thread open, tab visible, shift started.
-  const chatOnScreen = chatOn && sideView === "chat" && (wide || pane === "side") && pageVisible && shift.started;
+  // showing, this thread open, tab visible, shift started.
+  const chatOnScreen = chatOn && sideView === "chat" && (wide || pane === "chat") && pageVisible && shift.started;
   const reading = useRef<string | null>(null);
   const readVisit = chatOnScreen && selected && selected.unread > 0 ? selected.visit_id : null;
   useEffect(() => {
@@ -225,231 +318,280 @@ export function CounterApp({
       });
   }, [readVisit, patchState, toLogin]);
 
-  function markSeen(request: CounterRequest) {
-    void act(`request:${request.id}`, () => seenRequest({ requestId: request.id }), () =>
-      patchState((state) => ({ ...state, requests: state.requests.filter((r) => r.id !== request.id) })),
-    );
+  function startShift() {
+    sound.unlock(); // inside the tap: the browser now allows sound
+    shift.start();
   }
 
-  // Brand colour on buttons and focus rings (src/brands).
-  const brandStyle = brand.staffVars as CSSProperties;
+  function soundOn() {
+    sound.unlock();
+    shift.setSound(true);
+  }
 
-  const tabs: { id: string; title: string; count: number; hot?: boolean; active: boolean; onClick: () => void }[] = [
-    { id: "new", title: "New orders", count: pending.length, hot: true, active: pane === "new", onClick: () => setPane("new") },
-    { id: "progress", title: "In progress", count: cooking.length, active: pane === "progress", onClick: () => setPane("progress") },
+  // Header counts jump to their list (and to the first ringing card).
+  function jump(what: Attention) {
+    if (what === "chat") {
+      openChat(threads.find((t) => t.unread > 0)?.visit_id ?? null);
+      return;
+    }
+    const target: Record<Exclude<Attention, "chat">, { pane: Pane; column: string; card: string }> = {
+      new: { pane: "new", column: "col-new", card: "[data-alarm]" },
+      late: { pane: "cooking", column: "col-cooking", card: "[data-late]" },
+      service: { pane: "requests", column: "col-requests", card: "[data-alarm]" },
+    };
+    const t = target[what];
+    setPane(t.pane);
+    window.requestAnimationFrame(() => {
+      const column = document.getElementById(t.column);
+      const card = column?.querySelector(t.card);
+      if (card) card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      else column?.querySelector("[data-scroll]")?.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  }
+
+  // Brand colour for identity only (header line, Start shift); states use fixed colours.
+  const brandStyle = brand.staffVars as CSSProperties;
+  const counts: Record<Attention, number> = {
+    new: fresh.length,
+    late: cooking.filter((o) => isOverdue(o, now)).length,
+    service: requests.length,
+    chat: unreadTotal,
+  };
+  const ringingKinds = new Set<Attention>((["new", "late", "service"] as AlarmKind[]).filter((k) => active.has(k)));
+
+  const tabs: { id: Pane; title: string; count: number; tone?: string }[] = [
+    { id: "new", title: "New", count: fresh.length, tone: fresh.length ? "bg-(--new) text-white" : undefined },
     {
-      id: "tables",
-      title: "Tables",
-      count: tables.length,
-      active: pane === "side" && sideView === "tables",
-      onClick: () => {
-        setPane("side");
-        setSide("tables");
-      },
+      id: "cooking",
+      title: "In progress",
+      count: cooking.length,
+      tone: counts.late ? "bg-(--late) text-white" : undefined,
     },
-    ...(chatOn
-      ? [
-          {
-            id: "chat",
-            title: "Chat",
-            count: unreadTotal,
-            hot: true,
-            active: pane === "side" && sideView === "chat",
-            onClick: () => openChat(selectedVisit),
-          },
-        ]
+    ...(requestsOn
+      ? [{ id: "requests" as const, title: "Requests", count: requests.length, tone: requests.length ? "bg-(--service) text-(--service-ink)" : undefined }]
       : []),
+    { id: "tables", title: "Tables", count: tables.length },
+    ...(chatOn ? [{ id: "chat" as const, title: "Chat", count: unreadTotal, tone: unreadTotal ? "bg-(--ink) text-white" : undefined }] : []),
   ];
 
   return (
-    <div style={brandStyle} className="flex flex-1 flex-col" data-chimes={shift.chimes} data-pings={shift.pings}>
-      {!shift.started && (
-        <StartShift
-          restaurantName={data.restaurant.name}
-          waiting={pending.length}
-          onStart={() => {
-            startedRef.current = true;
-            void shift.start();
-          }}
-        />
-      )}
-      {/* Header, connection banner and requests stay on screen while the columns scroll. */}
-      <div className="sticky top-0 z-30">
-        <CounterHeader
-          restaurant={data.restaurant}
-          logo={brand.logo}
-          staff={staff}
-          link={link}
-          muted={shift.muted}
-          onToggleMute={shift.toggleMute}
-          awake={shift.awake}
-        />
-        <ConnectionBanner link={link} fetchFailed={fetchFailed} />
-        <RequestsStrip
-          requests={requests}
-          now={now}
-          totals={totals}
-          symbol={symbol}
-          busy={busy}
-          fresh={freshRequests}
-          onSeen={markSeen}
-        />
-      </div>
+    <div style={brandStyle} className="flex h-dvh flex-col overflow-hidden" data-sound={sound.current ?? undefined}>
+      {!shift.started && <StartShift restaurantName={data.restaurant.name} logo={brand.logo} causes={causes} onStart={startShift} />}
+      <CounterHeader
+        restaurant={data.restaurant}
+        logo={brand.logo}
+        staff={staff}
+        link={link}
+        counts={chatOn ? counts : { ...counts, chat: 0 }}
+        ringing={ringingKinds}
+        onJump={jump}
+        soundOn={!shift.muted}
+        audio={sound.status}
+        onToggleSound={() => (shift.muted ? soundOn() : shift.setSound(false))}
+        awake={shift.awake}
+      />
+      <AlertBars
+        started={shift.started}
+        soundOn={!shift.muted}
+        audio={sound.status}
+        waiting={waiting}
+        link={link}
+        fetchFailed={fetchFailed}
+        onSoundOn={soundOn}
+      />
 
-      {/* Narrow screens: one column at a time. */}
-      <nav
-        className={cn(
-          "grid gap-2 border-b border-(--rail-deep) bg-(--ticket) px-3 py-2 xl:hidden",
-          tabs.length === 4 ? "grid-cols-4" : "grid-cols-3",
-        )}
-        aria-label="Sections"
-      >
+      {/* Tablet: one area at a time. */}
+      <nav className="flex shrink-0 gap-1.5 overflow-x-auto border-b border-(--line) bg-(--surface) px-3 py-2 xl:hidden" aria-label="Areas">
         {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
-            onClick={t.onClick}
-            aria-pressed={t.active}
+            onClick={() => {
+              if (t.id === "chat") return openChat(selectedVisit);
+              setPane(t.id);
+              if (t.id === "tables") setSide("tables");
+            }}
+            aria-pressed={pane === t.id}
             className={cn(
-              "flex h-12 items-center justify-center gap-2 rounded-lg text-base font-semibold",
-              t.active ? "bg-(--ink) text-white" : "text-(--ink-soft) hover:bg-(--rail)",
+              "flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-3 text-[15px] font-semibold whitespace-nowrap outline-none focus-visible:ring-3 focus-visible:ring-(--new)/45",
+              pane === t.id ? "bg-(--board) text-(--ink) ring-2 ring-(--ink)" : "text-(--ink-soft) hover:bg-(--board)",
             )}
           >
             {t.title}
-            <CountBadge count={t.count} hot={t.hot} inverted={t.active} />
+            <span className={cn("font-counter-tight grid h-6 min-w-6 place-items-center rounded-full px-1.5 text-base font-bold", t.tone ?? "bg-(--board) text-(--ink-soft)")}>
+              {t.count}
+            </span>
           </button>
         ))}
       </nav>
 
-      <main className="grid flex-1 items-start gap-5 p-4 sm:p-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.85fr)]">
-        <Column title="New orders" count={pending.length} hot active={pane === "new"}>
-          {pending.length === 0 ? (
+      <main className="grid min-h-0 flex-1 gap-4 p-3 sm:px-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(340px,0.82fr)] min-[112.5rem]:grid-cols-[minmax(0,0.8fr)_minmax(0,1.6fr)_minmax(420px,0.75fr)]">
+        <Column
+          id="col-new"
+          title="New orders"
+          count={fresh.length}
+          countTone={fresh.length ? "bg-(--new) text-white" : undefined}
+          active={pane === "new"}
+          freeze={freezeNew.bind}
+        >
+          {newList.length === 0 ? (
             <EmptyState icon={<Inbox />} title="No new orders">
-              New orders appear here with a sound.
+              New orders appear here and ring until they are accepted.
             </EmptyState>
           ) : (
-            pending.map((order) => (
-              <NewOrderTicket
-                key={order.id}
+            newList.map(({ id, item: order, gone }) => (
+              <NewOrderCard
+                key={id}
                 order={order}
                 now={now}
                 symbol={symbol}
                 presets={data.wait_time_presets}
-                fresh={freshIds.has(order.id)}
-                busy={busy.has(order.id)}
-                onAccept={(minutes) =>
-                  void act(order.id, () => accept({ orderId: order.id, minutes }), (r) =>
-                    patchOrder(order.id, {
-                      status: "accepted",
-                      ready_at: r.ready_at ?? null,
-                      accepted_at: r.ready_at ? new Date(Date.parse(r.ready_at) - minutes * 60_000).toISOString() : null,
-                    }),
-                  )
-                }
-                onReject={() =>
-                  void act(order.id, () => reject({ orderId: order.id }), done(order.id, { status: "rejected" }))
-                }
+                pending={pending.get(id) ?? null}
+                alarm={ringing.has(id)}
+                done={gone ? (done.get(id) ?? goneText(ordersById.get(id))) : null}
+                onAccept={(minutes) => acceptOrder(order, minutes)}
+                onReject={() => rejectOrder(order)}
               />
             ))
           )}
         </Column>
 
-        <Column title="In progress" count={cooking.length} active={pane === "progress"}>
-          {cooking.length === 0 ? (
+        <Column
+          id="col-cooking"
+          title="In progress"
+          count={cooking.length}
+          note={counts.late > 0 ? `${counts.late} late` : undefined}
+          active={pane === "cooking"}
+          freeze={freezeCooking.bind}
+          listClassName="min-[112.5rem]:grid min-[112.5rem]:auto-rows-max min-[112.5rem]:grid-cols-2 min-[112.5rem]:content-start"
+        >
+          {cookingList.length === 0 ? (
             <EmptyState icon={<ChefHat />} title="Nothing cooking">
               Accepted orders count down here until they are served.
             </EmptyState>
           ) : (
-            cooking.map((order) => (
-              <ProgressTicket
-                key={order.id}
+            cookingList.map(({ id, item: order, gone }) => (
+              <CookingCard
+                key={id}
                 order={order}
                 now={now}
                 symbol={symbol}
-                busy={busy.has(order.id)}
-                onServe={() =>
-                  void act(order.id, () => serve({ orderId: order.id }), done(order.id, { status: "served" }))
-                }
-                onBump={() =>
-                  order.ready_at &&
-                  void act(order.id, () => bump({ orderId: order.id, readyAt: order.ready_at }), (r) =>
-                    patchOrder(order.id, { ready_at: r.ready_at ?? order.ready_at }),
-                  )
-                }
-                onCancel={() =>
-                  void act(
-                    order.id,
-                    () => cancel({ orderId: order.id, expected: "accepted" }),
-                    done(order.id, { status: "cancelled", cancelled_by: "staff" }),
-                  )
-                }
+                pending={pending.get(id) ?? null}
+                alarm={ringing.has(id)}
+                done={gone ? (done.get(id) ?? goneText(ordersById.get(id))) : null}
+                onServe={() => serveOrder(order)}
+                onAddTime={(minutes) => addOrderTime(order, minutes)}
+                onCancel={() => cancelOrder(order)}
               />
             ))
           )}
         </Column>
 
-        <section
-          className={cn("min-w-0 flex-col gap-4", pane === "side" ? "flex" : "hidden xl:flex")}
-          aria-label={sideView === "chat" ? "Chat" : "Open tables"}
+        <div
+          className={cn("min-h-0 flex-col gap-4", pane === "requests" || pane === "tables" || pane === "chat" ? "flex" : "hidden xl:flex")}
+          {...freezeSide.bind}
         >
-          {chatOn ? (
-            <div className="hidden grid-cols-2 gap-1 rounded-xl bg-(--rail-deep)/70 p-1 xl:grid" role="tablist" aria-label="Tables or chat">
-              <SideTab active={sideView === "tables"} onClick={() => setSide("tables")} icon={<Armchair />}>
-                Open tables
-                <CountBadge count={tables.length} inverted={sideView === "tables"} />
-              </SideTab>
-              <SideTab active={sideView === "chat"} onClick={() => setSide("chat")} icon={<MessagesSquare />}>
-                Chat
-                <CountBadge count={unreadTotal} hot inverted={sideView === "chat"} />
-              </SideTab>
-            </div>
-          ) : (
-            <h2 className="hidden items-center gap-3 xl:flex">
-              <span className="text-2xl font-bold">Open tables</span>
-              <CountBadge count={tables.length} />
-            </h2>
+          {requestsOn && (
+            <Column
+              id="col-requests"
+              title="Requests"
+              count={requests.length}
+              countTone={requests.length ? "bg-(--service) text-(--service-ink)" : undefined}
+              active={pane === "requests"}
+              className="xl:h-[46%] xl:flex-none"
+              listClassName="gap-2"
+            >
+              {requestList.length === 0 ? (
+                <p className="flex h-full min-h-20 items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-(--line-strong) px-4 text-center text-[15px] text-(--ink-soft)">
+                  <BellRing className="size-5 text-(--ink-faint)" aria-hidden />
+                  No waiter or bill requests
+                </p>
+              ) : (
+                requestList.map(({ id, item: request, gone }) => (
+                  <RequestRow
+                    key={id}
+                    request={request}
+                    now={now}
+                    total={request.type === "bill" ? totals.get(request.visit_id) : undefined}
+                    symbol={symbol}
+                    pending={pending.get(id) ?? null}
+                    alarm={ringing.has(id)}
+                    done={gone ? (done.get(id) ?? "Seen") : null}
+                    onSeen={() => markSeen(request)}
+                  />
+                ))
+              )}
+            </Column>
           )}
 
-          {sideView === "chat" ? (
-            <ChatInbox
-              threads={threads}
-              selected={selected}
-              now={now}
-              sending={selected ? busy.has(`reply:${selected.visit_id}`) : false}
-              onSelect={(visitId) => setSelectedVisit(visitId)}
-              onBack={() => setSelectedVisit(null)}
-              onReply={sendReply}
-            />
-          ) : tables.length === 0 ? (
-            <EmptyState icon={<Armchair />} title="No open tables">
-              A table opens with its first order, message or request and closes here after payment.
-            </EmptyState>
-          ) : (
-            tables.map((visit) => (
-              <TableCard
-                key={visit.id}
-                visit={visit}
-                symbol={symbol}
-                busy={busy.has(`visit:${visit.id}`)}
-                unread={chatOn ? (unreadByVisit.get(visit.id) ?? 0) : 0}
-                onClose={() => requestClose(visit)}
-                onOpenChat={() => openChat(visit.id)}
+          <Column
+            id="col-side"
+            title={chatOn ? "" : "Open tables"}
+            count={chatOn ? undefined : tables.length}
+            active={pane === "tables" || pane === "chat"}
+            className="flex-1"
+            header={
+              chatOn ? (
+                <div className="grid w-full grid-cols-2 gap-1 rounded-xl bg-(--line)/70 p-1" role="tablist" aria-label="Tables or chat">
+                  <SideTab active={sideView === "tables"} onClick={() => {
+                      setSide("tables");
+                      setPane("tables");
+                    }} icon={<Armchair />}>
+                    Open tables
+                    <Count n={tables.length} inverted={sideView === "tables"} />
+                  </SideTab>
+                  <SideTab active={sideView === "chat"} onClick={() => openChat(selectedVisit)} icon={<MessagesSquare />}>
+                    Chat
+                    <Count n={unreadTotal} inverted={sideView === "chat"} hot />
+                  </SideTab>
+                </div>
+              ) : undefined
+            }
+            fill={sideView === "chat" && selected !== null}
+          >
+            {sideView === "chat" ? (
+              <ChatInbox
+                threads={threads}
+                selected={selected}
+                now={now}
+                sending={selected ? pending.has(`reply:${selected.visit_id}`) : false}
+                onSelect={(visitId) => setSelectedVisit(visitId)}
+                onBack={() => setSelectedVisit(null)}
+                onReply={sendReply}
               />
-            ))
-          )}
-        </section>
+            ) : tableList.length === 0 ? (
+              <EmptyState icon={<Armchair />} title="No open tables">
+                A table opens with its first order, message or request, and is closed here after payment.
+              </EmptyState>
+            ) : (
+              tableList.map(({ id, item: visit, gone }) => (
+                <TableRow
+                  key={id}
+                  visit={visit}
+                  symbol={symbol}
+                  requests={requestTypes.get(visit.id) ?? []}
+                  unread={chatOn ? (unreadByVisit.get(visit.id) ?? 0) : 0}
+                  pending={pending.get(`visit:${id}`) ?? null}
+                  done={gone ? (done.get(`visit:${id}`) ?? "Closed") : null}
+                  onClose={() => requestClose(visit)}
+                  onOpenChat={() => openChat(visit.id)}
+                />
+              ))
+            )}
+          </Column>
+        </div>
       </main>
 
       <CloseTableDialog
         request={closeRequest}
         symbol={symbol}
-        busy={closeRequest ? busy.has(`visit:${closeRequest.visitId}`) : false}
+        busy={closeRequest ? pending.has(`visit:${closeRequest.visitId}`) : false}
         onConfirm={(request) => void closeVisit(request)}
         onDismiss={() => setCloseRequest(null)}
       />
-      {!shift.started ? null : (
+      {shift.started && (
         <span className="sr-only" aria-live="polite">
-          {pending.length} new orders, {requests.length} requests, {unreadTotal} unread messages
+          {waiting ? `Waiting: ${waiting}.` : "Nothing waiting."} {unreadTotal} unread messages.
         </span>
       )}
     </div>
@@ -457,27 +599,69 @@ export function CounterApp({
 }
 
 function Column({
+  id,
   title,
   count,
-  hot = false,
+  countTone,
+  note,
   active,
+  freeze,
+  className,
+  listClassName,
+  header,
+  fill = false,
   children,
 }: {
+  id: string;
   title: string;
-  count: number;
-  hot?: boolean;
+  count?: number;
+  countTone?: string;
+  note?: string;
   active: boolean;
+  freeze?: ReturnType<typeof usePointerFreeze>["bind"];
+  className?: string;
+  listClassName?: string;
+  header?: ReactNode;
+  /** The child fills the area (chat thread) instead of scrolling as a list. */
+  fill?: boolean;
   children: ReactNode;
 }) {
   return (
-    <section className={cn("min-w-0 flex-col gap-4", active ? "flex" : "hidden xl:flex")} aria-label={title}>
-      <h2 className="hidden items-center gap-3 xl:flex">
-        {hot && count > 0 && <BellRing className="size-6 text-primary" aria-hidden />}
-        <span className="text-2xl font-bold">{title}</span>
-        <CountBadge count={count} hot={hot} />
-      </h2>
-      {children}
+    <section id={id} className={cn("min-h-0 min-w-0 flex-col", active ? "flex" : "hidden xl:flex", className)} aria-label={title || undefined} {...freeze}>
+      <div className="flex h-12 shrink-0 items-center gap-2.5 px-1 pb-1.5">
+        {header ?? (
+          <h2 className="flex items-center gap-2.5">
+            <span className="text-xl font-bold">{title}</span>
+            {count !== undefined && <Count n={count} tone={countTone} />}
+            {note && <span className="rounded-full bg-(--late) px-2.5 py-0.5 text-[14px] font-semibold text-white">{note}</span>}
+          </h2>
+        )}
+      </div>
+      <div
+        data-scroll
+        className={cn(
+          "counter-scroll min-h-0 flex-1 px-1 pt-1 pb-4",
+          fill ? "flex flex-col overflow-hidden" : "counter-fade flex flex-col gap-3 overflow-y-auto [&>*]:shrink-0",
+          listClassName,
+        )}
+      >
+        {children}
+      </div>
     </section>
+  );
+}
+
+function Count({ n, tone, inverted = false, hot = false }: { n: number; tone?: string; inverted?: boolean; hot?: boolean }) {
+  return (
+    <span
+      className={cn(
+        "font-counter-tight inline-grid h-7 min-w-7 place-items-center rounded-full px-2 text-lg leading-none font-bold",
+        tone ?? (hot && n > 0 ? "bg-(--ink) text-white" : inverted ? "bg-white/20 text-white" : "bg-(--line) text-(--ink-soft)"),
+        hot && n > 0 && inverted && "bg-white text-(--ink)",
+      )}
+    >
+      {n}
+    </span>
   );
 }
 
@@ -489,29 +673,12 @@ function SideTab({ active, onClick, icon, children }: { active: boolean; onClick
       aria-selected={active}
       onClick={onClick}
       className={cn(
-        "flex h-11 items-center justify-center gap-2 rounded-lg text-lg font-bold outline-none focus-visible:ring-3 focus-visible:ring-primary [&_svg]:size-5",
-        active ? "bg-(--ink) text-white shadow-sm" : "text-(--ink-soft) hover:bg-(--ticket)/60",
+        "flex h-10 cursor-pointer items-center justify-center gap-2 rounded-lg text-[16px] font-semibold outline-none focus-visible:ring-3 focus-visible:ring-(--new)/45 [&_svg]:size-5",
+        active ? "bg-(--ink) text-white shadow-sm" : "text-(--ink-soft) hover:bg-(--surface)/70",
       )}
     >
       {icon}
       {children}
     </button>
-  );
-}
-
-function CountBadge({ count, hot = false, inverted = false }: { count: number; hot?: boolean; inverted?: boolean }) {
-  return (
-    <span
-      className={cn(
-        "font-counter-tight inline-flex h-7 min-w-7 items-center justify-center rounded-full px-2 text-lg font-bold",
-        hot && count > 0
-          ? "bg-primary text-primary-foreground"
-          : inverted
-            ? "bg-white/20 text-white"
-            : "bg-(--rail-deep) text-(--ink)",
-      )}
-    >
-      {count}
-    </span>
   );
 }

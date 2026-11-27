@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import type { CounterOrder, CounterState } from "@/lib/counter/types";
+import { useWorkerInterval } from "./use-worker-interval";
 
 const POLL_MS = 10_000;
 const MAX_RETRY_MS = 15_000;
@@ -18,6 +19,9 @@ type Listener = (previous: CounterState, next: CounterState) => void;
 //   * Polling every 10 s as a fallback, plus a refetch on reconnect, when the
 //     browser comes back online and when the page becomes visible.
 //   * `now` is the server-corrected clock (ticks every second) for countdowns.
+//   * Clock, polling and the Realtime heartbeat run on Web Worker timers, so
+//     they keep time in a background tab or a minimised window (the late
+//     alarm depends on the clock).
 //   * A 401 from the state route means the session expired: go to /login.
 export function useCounterState(initial: CounterState, onChange: Listener) {
   const [data, setData] = useState(initial);
@@ -79,9 +83,9 @@ export function useCounterState(initial: CounterState, onChange: Listener) {
   // Clock tick. Until the first fetch, the server time from the page render is used.
   useEffect(() => {
     if (offset.current === null) offset.current = Date.parse(initial.server_now) - Date.now();
-    const timer = window.setInterval(() => setNow(Date.now() + (offset.current ?? 0)), 1_000);
-    return () => window.clearInterval(timer);
   }, [initial.server_now]);
+  useWorkerInterval(() => setNow(Date.now() + (offset.current ?? 0)), 1_000);
+  useWorkerInterval(() => void refresh(), POLL_MS);
 
   // Polling, visibility and online/offline.
   useEffect(() => {
@@ -89,7 +93,6 @@ export function useCounterState(initial: CounterState, onChange: Listener) {
       setOnline(navigator.onLine);
       void refresh();
     }, 0);
-    const timer = window.setInterval(() => void refresh(), POLL_MS);
     const onVisible = () => {
       if (document.visibilityState === "visible") void refresh();
     };
@@ -103,7 +106,6 @@ export function useCounterState(initial: CounterState, onChange: Listener) {
     window.addEventListener("offline", onOffline);
     return () => {
       window.clearTimeout(first);
-      window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
@@ -115,7 +117,7 @@ export function useCounterState(initial: CounterState, onChange: Listener) {
   useEffect(() => {
     let supabase: ReturnType<typeof createClient>;
     try {
-      supabase = createClient();
+      supabase = createClient({ realtimeWorker: true });
     } catch {
       return; // No Realtime config: polling still works.
     }

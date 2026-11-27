@@ -121,8 +121,22 @@ export function readyAtFor(acceptedAt: Date, minutes: number): Date {
   return new Date(acceptedAt.getTime() + minutes * MINUTE);
 }
 
-// +5 min: exactly five minutes on top of the ready_at the screen showed.
-export const BUMP_MINUTES = 5;
-export function bumpedReadyAt(readyAt: string): Date {
-  return new Date(Date.parse(readyAt) + BUMP_MINUTES * MINUTE);
+// Add time (SRS 9.2): +2, +5, +10 or any whole minutes from 1 to 240.
+export const ADD_TIME_PRESETS = [2, 5, 10] as const;
+export const MINUTES_MIN = 1;
+export const MINUTES_MAX = 240;
+
+/** Whole minutes from 1 to 240 (typed text or a number), or null. */
+export function parseMinutes(value: string | number): number | null {
+  const text = String(value).trim();
+  if (!/^\d{1,3}$/.test(text)) return null;
+  const minutes = Number(text);
+  return minutes >= MINUTES_MIN && minutes <= MINUTES_MAX ? minutes : null;
+}
+
+// New ready time = the later of `now` (server clock) and the current ready
+// time, plus the minutes. So adding time to a late order counts from now, and
+// an order that is still on time simply gets longer.
+export function addedReadyAt(readyAt: string, minutes: number, now: Date): Date {
+  return new Date(Math.max(now.getTime(), Date.parse(readyAt)) + minutes * MINUTE);
 }

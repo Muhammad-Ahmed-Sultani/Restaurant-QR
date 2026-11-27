@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
   billTotal,
-  bumpedReadyAt,
+  addedReadyAt,
   detectCustomerCancels,
   detectNewPending,
   formatClock,
@@ -11,6 +11,7 @@ import {
   inProgress,
   isOverdue,
   newOrders,
+  parseMinutes,
   readyAtFor,
   remainingMs,
   visitSummaries,
@@ -196,11 +197,36 @@ describe("customer cancel notice", () => {
   });
 });
 
-describe("accept and +5 min", () => {
+describe("accept and add time", () => {
   test("ready_at = accepted_at + minutes", () => {
     assert.equal(readyAtFor(new Date(T0), 20).toISOString(), iso(T0 + 20 * MIN));
   });
-  test("+5 adds exactly five minutes to the shown ready_at (microseconds kept as ms)", () => {
-    assert.equal(bumpedReadyAt("2026-11-25T12:20:00.123+00:00").toISOString(), "2026-11-25T12:25:00.123Z");
+  test("on time: the minutes go on top of the current ready time (milliseconds kept)", () => {
+    const now = new Date(Date.parse("2026-11-25T12:10:00.000Z"));
+    assert.equal(addedReadyAt("2026-11-25T12:20:00.123+00:00", 5, now).toISOString(), "2026-11-25T12:25:00.123Z");
+    assert.equal(addedReadyAt("2026-11-25T12:20:00.000Z", 2, now).toISOString(), "2026-11-25T12:22:00.000Z");
+    assert.equal(addedReadyAt("2026-11-25T12:20:00.000Z", 10, now).toISOString(), "2026-11-25T12:30:00.000Z");
+  });
+  test("late: the minutes count from now, not from the old ready time", () => {
+    const now = new Date(T0 + 30 * MIN);
+    assert.equal(addedReadyAt(iso(T0 + 20 * MIN), 5, now).toISOString(), iso(T0 + 35 * MIN));
+    assert.equal(addedReadyAt(iso(T0 + 20 * MIN), 240, now).toISOString(), iso(T0 + 270 * MIN));
+  });
+  test("exactly at the ready time counts from that moment", () => {
+    assert.equal(addedReadyAt(iso(T0), 2, new Date(T0)).toISOString(), iso(T0 + 2 * MIN));
+  });
+  test("the result is always in the future", () => {
+    for (const offset of [-120, -1, 0, 1, 60]) {
+      const now = new Date(T0);
+      assert.ok(addedReadyAt(iso(T0 + offset * MIN), 1, now).getTime() > now.getTime());
+    }
+  });
+  test("minutes: whole numbers from 1 to 240 only", () => {
+    assert.equal(parseMinutes("1"), 1);
+    assert.equal(parseMinutes(" 45 "), 45);
+    assert.equal(parseMinutes(240), 240);
+    for (const bad of ["0", "241", "999", "1.5", "-3", "", "abc", "1e2", "0x10", 0, 241, 2.5]) {
+      assert.equal(parseMinutes(bad), null, String(bad));
+    }
   });
 });

@@ -15,7 +15,7 @@ import { createClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/database.types";
 import {
   acceptOrder,
-  bumpOrder,
+  addTimeToOrder,
   closeVisit,
   loadFeatures,
   sendStaffMessage,
@@ -214,32 +214,60 @@ async function main() {
       record(tally.bad === 0, "exactly one of accept / cancel wins every round", `accept won ${tally.accepted}, cancel won ${tally.cancelled}, inconsistent ${tally.bad}`);
     }
 
-    // --- 2. Two +5 for the same ready_at -------------------------------------------
-    console.log(`\n2. Two +5 min taps for the same ready_at, two screens (${ROUNDS} rounds)`);
+    // --- 2. Add time: double taps, two screens, late orders --------------------------
+    console.log(`
+2. Add time (+2 / +5 / +10 / Other) from two screens at once (${ROUNDS} rounds)`);
     {
       let ok = 0;
+      const choices = [2, 5, 10, 7];
       for (let i = 0; i < ROUNDS; i++) {
+        const minutes = choices[i % choices.length];
         const id = await placeOrder();
         const accepted = await acceptOrder(counter, id, 20, new Date());
         if (!accepted.ok || !accepted.ready_at) throw new Error("accept failed");
         const shown = accepted.ready_at;
-        const [a, b] = await Promise.all([bumpOrder(counter, id, shown), bumpOrder(owner, id, shown)]);
+        // Same tap twice on one screen + the same tap on a second screen, all at once.
+        const results = await Promise.all([
+          addTimeToOrder(counter, id, shown, minutes, new Date()),
+          addTimeToOrder(counter, id, shown, minutes, new Date()),
+          addTimeToOrder(owner, id, shown, minutes, new Date()),
+        ]);
         const row = await orderRow(id);
         const added = Date.parse(row.ready_at!) - Date.parse(shown);
-        if ([a.ok, b.ok].filter(Boolean).length === 1 && added === 5 * MIN) ok++;
-        else console.log(`   round ${i + 1}: a=${a.ok} b=${b.ok} added=${added / MIN} min`);
+        const conflicts = results.filter((r) => !r.ok && r.code === "conflict").length;
+        if (results.filter((r) => r.ok).length === 1 && conflicts === 2 && added === minutes * MIN) ok++;
+        else console.log(`   round ${i + 1}: ok=${results.map((r) => r.ok)} added=${added / MIN} min`);
+        await serveOrder(counter, id, new Date());
       }
-      record(ok === ROUNDS, "exactly one +5 applies and ready_at moves by exactly 5 minutes", `${ok}/${ROUNDS} rounds`);
-      // A deliberate second tap after the first one (new ready_at) adds again.
+      record(ok === ROUNDS, "exactly one tap applies and ready_at moves by exactly the chosen minutes", `${ok}/${ROUNDS} rounds`);
+
+      // A deliberate second tap after the first one (with the new time) adds again.
       const id = await placeOrder();
       const accepted = await acceptOrder(counter, id, 10, new Date());
-      const first = await bumpOrder(counter, id, accepted.ok ? accepted.ready_at! : "");
-      const second = await bumpOrder(counter, id, first.ok ? first.ready_at! : "");
-      const row = await orderRow(id);
+      const first = await addTimeToOrder(counter, id, accepted.ok ? accepted.ready_at! : "", 5, new Date());
+      const second = await addTimeToOrder(counter, id, first.ok ? first.ready_at! : "", 2, new Date());
+      let row = await orderRow(id);
       record(
-        first.ok && second.ok && accepted.ok && Date.parse(row.ready_at!) - Date.parse(accepted.ready_at!) === 10 * MIN,
-        "two separate taps (each with the time it saw) add 10 minutes",
+        first.ok && second.ok && accepted.ok && Date.parse(row.ready_at!) - Date.parse(accepted.ready_at!) === 7 * MIN,
+        "two separate taps (+5, then +2, each with the time it saw) add 7 minutes",
       );
+
+      // Late order: the time counts from now, not from the old ready time.
+      const lateReady = new Date(Date.now() - 6 * MIN).toISOString();
+      await admin.from("orders").update({ ready_at: lateReady }).eq("id", id);
+      const before = Date.now();
+      const late = await addTimeToOrder(counter, id, (await orderRow(id)).ready_at!, 10, new Date());
+      const after = Date.now();
+      row = await orderRow(id);
+      const ready = Date.parse(row.ready_at!);
+      record(
+        late.ok && ready >= before + 10 * MIN - 1_000 && ready <= after + 10 * MIN + 1_000,
+        "+10 on an order 6 minutes late sets ready_at to now + 10 minutes",
+        `ready in ${((ready - after) / MIN).toFixed(2)} min`,
+      );
+      // A screen that still shows the old time is refused (no double add).
+      const stale = await addTimeToOrder(owner, id, lateReady, 10, new Date());
+      record(!stale.ok && stale.code === "conflict" && (await orderRow(id)).ready_at === row.ready_at, "a screen showing an old ready time is refused");
       await serveOrder(counter, id, new Date());
     }
 

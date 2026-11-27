@@ -32,14 +32,14 @@ async function CounterEntry() {
 
 function CounterSkeleton() {
   return (
-    <div className="flex flex-1 flex-col" aria-busy aria-label="Loading the counter">
-      <div className="h-[72px] border-b border-(--rail-deep) bg-(--ticket)" />
-      <div className="grid flex-1 gap-5 p-5 xl:grid-cols-[1fr_1fr_0.85fr]">
+    <div className="flex h-dvh flex-col" aria-busy aria-label="Loading the counter">
+      <div className="h-16 border-b border-(--line) bg-(--surface)" />
+      <div className="grid flex-1 gap-4 p-4 xl:grid-cols-[1fr_1fr_0.82fr]">
         {[0, 1, 2].map((i) => (
-          <div key={i} className="space-y-4">
-            <div className="h-7 w-40 animate-pulse rounded bg-(--rail-deep)" />
-            <div className="h-44 animate-pulse rounded-xl bg-(--ticket)/70" />
-            <div className="h-44 animate-pulse rounded-xl bg-(--ticket)/50" />
+          <div key={i} className="space-y-3">
+            <div className="h-8 w-40 animate-pulse rounded-lg bg-(--line)" />
+            <div className="h-40 animate-pulse rounded-2xl bg-(--surface)/80" />
+            <div className="h-40 animate-pulse rounded-2xl bg-(--surface)/60" />
           </div>
         ))}
       </div>
