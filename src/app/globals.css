@@ -128,29 +128,30 @@
     @apply font-sans;
   }
 }
-/* Customer app (/t/[token]). Neutral base so any restaurant brand colour sits
-   well on it. --brand and --brand-fg are set per restaurant on the root element. */
+/* Customer app (/t/[token]). Calm neutral base so any brand colour sits well
+   on it. The brand's --brand* variables are set on the root element and on
+   portaled popups (src/brands, src/lib/brand-theme.ts); the values below are
+   the neutral default brand, used by pages that know no restaurant. */
 .diner {
-  --diner-page: #f4f4f1;
+  --diner-page: #f3f3f1;
   --diner-card: #ffffff;
-  --diner-ink: #1a1a18;
-  --diner-muted: #6b6a64;
-  --diner-rule: #e4e2dc;
+  --diner-sunken: #e9e9e6;
+  --diner-ink: #16171a;
+  --diner-muted: #5c5e65;
+  --diner-rule: #e3e3df;
+  --diner-alert: #d92d20;
+  --brand: #2b2d31;
+  --brand-fg: #ffffff;
+  --brand-ink: #2b2d31;
+  --brand-soft: #eaeaea;
+  --brand-line: #bfc0c1;
+  font-family: var(--font-brand-body, var(--font-geist-sans)), ui-sans-serif, system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
 }
 
-/* Derived on the element that sets --brand (custom properties resolve where declared). */
-.diner-brand {
-  --brand-soft: color-mix(in oklab, var(--brand) 10%, white);
-  --brand-line: color-mix(in oklab, var(--brand) 28%, white);
-}
-
-/* Scalloped top edge of an order ticket. */
-.ticket-edge {
-  height: 8px;
-  background-color: var(--diner-card);
-  background-image: radial-gradient(circle at 6px 0, var(--diner-page) 4px, transparent 4.5px);
-  background-size: 12px 8px;
-  background-repeat: repeat-x;
+.font-display {
+  font-family: var(--font-brand-display, var(--font-brand-body, var(--font-geist-sans))), ui-sans-serif, system-ui, sans-serif;
+  font-optical-sizing: auto;
 }
 
 .no-scrollbar {
@@ -160,9 +161,38 @@
   display: none;
 }
 
-.font-display {
-  font-family: var(--font-diner-display), var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
-  font-optical-sizing: auto;
+/* The 5-second confirmation drains its bar while it is on screen. */
+@keyframes diner-drain {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+.diner-drain {
+  transform-origin: left;
+  animation: diner-drain var(--drain, 5s) linear forwards;
+}
+
+/* A quiet pulse on a request that is on its way. */
+@keyframes diner-beacon {
+  0% { box-shadow: 0 0 0 0 color-mix(in oklab, currentColor 45%, transparent); }
+  100% { box-shadow: 0 0 0 7px transparent; }
+}
+.diner-beacon {
+  animation: diner-beacon 1.6s ease-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .diner *,
+  .diner *::before,
+  .diner *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .diner .diner-drain {
+    animation: none;
+    opacity: 0;
+  }
 }
 
 /* Counter dashboard (/counter): order tickets hung on a steel rail. Cool,

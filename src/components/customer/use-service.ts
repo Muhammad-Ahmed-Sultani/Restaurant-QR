@@ -111,6 +111,7 @@ export function useService(token: string, switches: ServiceSwitches) {
   const markRead = useCallback(async () => {
     if (readingRef.current) return;
     readingRef.current = true;
+    sequence.current++; // a fetch already in flight would bring the badge back
     const at = new Date().toISOString();
     setMessages((current) =>
       current?.map((m) => (m.sender === "staff" && !m.read_by_customer_at ? { ...m, read_by_customer_at: at } : m)) ??
@@ -118,12 +119,13 @@ export function useService(token: string, switches: ServiceSwitches) {
     );
     try {
       await fetch(`/api/t/${token}/messages/read`, { method: "POST" });
+      void refresh();
     } catch {
       // Next poll shows the true state.
     } finally {
       readingRef.current = false;
     }
-  }, [token]);
+  }, [token, refresh]);
 
   // Call Waiter / Request Bill. Returns whether a new request was made, or an
   // error text. The server returns the open one if it already exists.

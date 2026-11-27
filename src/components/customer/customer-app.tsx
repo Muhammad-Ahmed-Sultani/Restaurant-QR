@@ -1,58 +1,70 @@
 "use client";
 
-import { Banknote, Check, ConciergeBell, MessageCircle, ReceiptText, UtensilsCrossed } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { toast } from "sonner";
 import { cn } from "cn";
-import { formatPrice } from "@/lib/format";
+import type { BrandView } from "@/brands/types";
 import type { ApiError, MenuResponse, PlaceOrderResponse } from "@/lib/customer/types";
 import type { RequestType } from "@/lib/service-board";
-import { RestaurantMark } from "./bits";
-import { BRAND_SCOPE, brandStyle } from "./brand";
+import { BillSheet } from "./bill-sheet";
+import { BrandProvider, FOCUS_RING, RestaurantLogo } from "./bits";
 import { CartSheet } from "./cart-sheet";
-import { ChatComposer, ChatView } from "./chat-view";
+import { ChatButton, ChatPanel } from "./chat-view";
 import { MenuView } from "./menu-view";
+import { Notice } from "./notice";
 import { OrdersView } from "./orders-view";
+import { REQUEST_TEXT, ServiceDock } from "./service-dock";
 import { useCart } from "./use-cart";
 import { useKeyboardInset } from "./use-keyboard-inset";
 import { useOrders } from "./use-orders";
 import { NETWORK_ERROR, useService } from "./use-service";
 import { useTableChannel } from "./use-table-channel";
 
-type Tab = "menu" | "orders" | "chat";
+type View = "menu" | "orders";
+type NoticeState = { id: number; title: string; detail?: string };
 
-const REQUESTS: Record<RequestType, { label: string; ask: string; open: string; again: string; icon: ReactNode }> = {
-  waiter: {
-    label: "Waiter",
-    ask: "Call a waiter",
-    open: "A waiter is on the way",
-    again: "A waiter is already on the way.",
-    icon: <ConciergeBell className="size-5" aria-hidden />,
-  },
-  bill: {
-    label: "Bill",
-    ask: "Request the bill",
-    open: "Your bill is on the way",
-    again: "Your bill is already on the way.",
-    icon: <Banknote className="size-5" aria-hidden />,
-  },
-};
+// Keeps track of a height that changes (sticky bar, dock).
+function useHeight<T extends HTMLElement>(fallback: number) {
+  const ref = useRef<T>(null);
+  const [height, setHeight] = useState(fallback);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => setHeight(element.offsetHeight));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, height] as const;
+}
 
-const toBottom = (behavior: ScrollBehavior = "auto") =>
-  window.scrollTo({ top: document.documentElement.scrollHeight, behavior });
-
-export function CustomerApp({ token, initialMenu }: { token: string; initialMenu: MenuResponse }) {
+// The diner's phone screen (SRS C-01 ... C-12). Layout, top to bottom: the
+// restaurant header, a sticky Menu / Your orders switch, the view, and a fixed
+// dock with the cart bar and the Call waiter / Request bill actions. Chat is a
+// floating button that opens a full-screen panel.
+export function CustomerApp({
+  token,
+  initialMenu,
+  brand,
+}: {
+  token: string;
+  initialMenu: MenuResponse;
+  brand: BrandView;
+}) {
   const [menu, setMenu] = useState(initialMenu);
-  const [tab, setTab] = useState<Tab>("menu");
+  const [view, setView] = useState<View>("menu");
   const [cartOpen, setCartOpen] = useState(false);
+  const [billOpen, setBillOpen] = useState(false);
+  const [billError, setBillError] = useState<string | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
   const [placing, setPlacing] = useState(false);
   const [placeError, setPlaceError] = useState<string | null>(null);
   const [pageVisible, setPageVisible] = useState(true);
-  const [stackHeight, setStackHeight] = useState(80);
   const [chatDraft, setChatDraft] = useState("");
+  const [notice, setNotice] = useState<NoticeState | null>(null);
   const placingRef = useRef(false);
   const menuScroll = useRef(0);
-  const stack = useRef<HTMLDivElement>(null);
+  const [switchRef, switchHeight] = useHeight<HTMLDivElement>(64);
+  const [dockRef, dockHeight] = useHeight<HTMLDivElement>(88);
 
   const cart = useCart(token, menu);
   const orders = useOrders(token);
@@ -65,7 +77,6 @@ export function CustomerApp({ token, initialMenu }: { token: string; initialMenu
     waiter: live.call_waiter_enabled,
     bill: live.request_bill_enabled,
   });
-  const brand = useMemo(() => brandStyle(restaurant.primary_color), [restaurant.primary_color]);
   const currency = restaurant.currency_symbol;
   const keyboard = useKeyboardInset();
 
@@ -87,7 +98,7 @@ export function CustomerApp({ token, initialMenu }: { token: string; initialMenu
     }
   }, [token]);
 
-  // Fresh menu when the customer comes back to the page (items may have sold out).
+  // Fresh menu when the diner comes back to the page (items may have sold out).
   useEffect(() => {
     const onVisible = () => {
       setPageVisible(document.visibilityState === "visible");
@@ -97,60 +108,88 @@ export function CustomerApp({ token, initialMenu }: { token: string; initialMenu
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, [reloadMenu]);
 
-  // The fixed bottom stack (request lines, cart bar or chat input, tabs)
-  // changes height; the page keeps exactly that much room below its content.
-  useEffect(() => {
-    const element = stack.current;
-    if (!element) return;
-    const observer = new ResizeObserver(() => setStackHeight(element.offsetHeight));
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
-  // A switched-off chat is not shown, even if its tab was open.
-  const view: Tab = tab === "chat" && !live.chat_enabled ? "menu" : tab;
-
-  const switchTab = useCallback(
-    (next: Tab) => {
+  const showView = useCallback(
+    (next: View) => {
       if (next === view) {
-        if (next === "chat") toBottom("smooth");
-        else window.scrollTo({ top: 0, behavior: "smooth" });
+        window.scrollTo({ top: 0, behavior: "smooth" });
         return;
       }
       if (view === "menu") menuScroll.current = window.scrollY;
-      setTab(next);
-      requestAnimationFrame(() => {
-        if (next === "chat") toBottom();
-        else window.scrollTo({ top: next === "menu" ? menuScroll.current : 0 });
-      });
+      setView(next);
+      requestAnimationFrame(() => window.scrollTo({ top: next === "menu" ? menuScroll.current : 0 }));
     },
     [view],
   );
 
-  // Chat on screen: the restaurant's replies count as read (C-10), and new
-  // messages scroll into view.
-  const chatOnScreen = view === "chat" && pageVisible;
+  const dismissNotice = useCallback(() => setNotice(null), []);
+  const announce = useCallback((title: string, detail?: string) => setNotice({ id: Date.now(), title, detail }), []);
+
+  // Chat (C-10): a panel over the page. The phone's Back button closes it.
+  const chatEnabled = live.chat_enabled;
+  const chatVisible = chatOpen && chatEnabled;
+  const openChat = useCallback(() => {
+    window.history.pushState({ ...window.history.state, dinerChat: true }, "");
+    setChatOpen(true);
+  }, []);
+  const closeChat = useCallback(() => {
+    if (window.history.state?.dinerChat) window.history.back();
+    else setChatOpen(false);
+  }, []);
+  useEffect(() => {
+    const onPop = () => setChatOpen(window.history.state?.dinerChat === true);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  // Chat on screen: the restaurant's replies count as read.
+  const chatOnScreen = chatVisible && pageVisible;
   const { unread, markRead } = service;
   useEffect(() => {
     if (chatOnScreen && unread > 0) void markRead();
   }, [chatOnScreen, unread, markRead]);
-  const messageCount = service.messages?.length ?? 0;
-  useEffect(() => {
-    if (view !== "chat" || messageCount === 0) return;
-    const frame = requestAnimationFrame(() => toBottom("smooth"));
-    return () => cancelAnimationFrame(frame);
-  }, [view, messageCount]);
 
-  const { request } = service;
-  const requestService = useCallback(
-    async (type: RequestType) => {
+  // C-11. Call waiter: one tap. Request bill: confirm the total first.
+  const { request, requests } = service;
+  const ask = useCallback(
+    async (type: RequestType): Promise<string | null> => {
       const result = await request(type);
-      if (!result) return;
-      if ("error" in result) toast.error(result.error);
-      else if (!result.created) toast.info(REQUESTS[type].again);
+      if (!result) return null; // a request is already being sent
+      if ("error" in result) return result.error;
+      if (result.created) {
+        announce(REQUEST_TEXT[type].notice, type === "bill" ? live.payment_note || undefined : "Please stay at your table.");
+      } else {
+        toast.info(REQUEST_TEXT[type].again);
+      }
+      return null;
     },
-    [request],
+    [request, announce, live.payment_note],
   );
+
+  const onAction = useCallback(
+    (type: RequestType) => {
+      if (requests[type]) {
+        toast.info(REQUEST_TEXT[type].again);
+        return;
+      }
+      if (type === "bill") {
+        setBillError(null);
+        setBillOpen(true);
+        void refreshOrders(); // the latest total
+        return;
+      }
+      void ask("waiter").then((error) => error && toast.error(error));
+    },
+    [requests, ask, refreshOrders],
+  );
+
+  const billTotal = orders.data ? orders.data.bill_total : null;
+  const confirmBill = useCallback(async () => {
+    if (billTotal === null || billTotal === 0) return; // nothing to pay: no request
+    setBillError(null);
+    const error = await ask("bill");
+    if (error) setBillError(error);
+    else setBillOpen(false);
+  }, [ask, billTotal]);
 
   const placeOrder = useCallback(async () => {
     if (placingRef.current || cart.lines.length === 0) return; // double-tap guard
@@ -187,16 +226,16 @@ export function CustomerApp({ token, initialMenu }: { token: string; initialMenu
       orders.addOrder(body.order);
       void orders.refresh();
       setCartOpen(false);
-      setTab("orders");
+      setView("orders");
       window.scrollTo({ top: 0 });
-      toast.success("Order placed. The restaurant will confirm it shortly.");
+      announce("Order placed", "The restaurant will confirm it shortly.");
     } catch {
       setPlaceError(NETWORK_ERROR);
     } finally {
       placingRef.current = false;
       setPlacing(false);
     }
-  }, [cart, orders, reloadMenu, settings.order_notes_enabled, token]);
+  }, [cart, orders, reloadMenu, settings.order_notes_enabled, token, announce]);
 
   const cancelOrder = useCallback(
     async (orderId: string) => {
@@ -214,178 +253,153 @@ export function CustomerApp({ token, initialMenu }: { token: string; initialMenu
   );
 
   const activeOrders = orders.data?.orders.filter((o) => o.status === "pending" || o.status === "accepted").length ?? 0;
-  const showCartBar = view === "menu" && cart.count > 0;
-  // C-11: each button only when its switch is on.
+  // C-11: each action only when its switch is on.
   const actions = (["waiter", "bill"] as const).filter((type) =>
     type === "waiter" ? live.call_waiter_enabled : live.request_bill_enabled,
   );
-  const openRequests = actions.filter((type) => service.requests[type] !== null);
-  const columns = 2 + (live.chat_enabled ? 1 : 0) + actions.length;
+  const showCart = view === "menu" && cart.count > 0;
+  const chatGap = 12;
+  const chatSpace = chatEnabled ? 60 + chatGap * 2 : 16;
 
   return (
-    <div style={brand} className={`${BRAND_SCOPE} mx-auto flex w-full max-w-md flex-1 flex-col`}>
-      <header className="flex items-center gap-3 px-4 pt-6 pb-3">
-        <RestaurantMark logo={restaurant.logo_url} name={restaurant.name} />
-        <div className="min-w-0">
-          <p className="font-display truncate text-[1.375rem] leading-tight font-bold tracking-tight">{restaurant.name}</p>
-          <p className="mt-0.5 text-sm font-medium text-(--brand)">Table {table.label}</p>
-        </div>
-      </header>
+    <BrandProvider brand={brand}>
+      <div
+        style={brand.vars as CSSProperties}
+        className={cn("diner", brand.fontClassName, "mx-auto flex w-full max-w-md flex-1 flex-col")}
+      >
+        <header className="flex items-center gap-3.5 px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-4">
+          <RestaurantLogo logo={brand.logo} className="size-14" />
+          <div className="min-w-0">
+            <p className="font-display text-[1.625rem] leading-[1.1] font-semibold tracking-tight text-balance">
+              {restaurant.name}
+            </p>
+            <p className="mt-1 text-[0.9375rem] font-medium text-(--brand-ink)">Table {table.label}</p>
+          </div>
+        </header>
 
-      <main className="flex-1" style={{ paddingBottom: stackHeight + keyboard + 16 }}>
-        <div hidden={view !== "menu"}>
-          <MenuView categories={menu.categories} currency={currency} cart={cart} visible={view === "menu"} />
+        <div
+          ref={switchRef}
+          className="sticky top-0 z-20 bg-(--diner-page)/92 px-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 backdrop-blur-md"
+        >
+          <nav aria-label="Sections" className="grid h-12 grid-cols-2 rounded-full bg-(--diner-sunken) p-1">
+            <SwitchButton active={view === "menu"} onClick={() => showView("menu")}>
+              Menu
+            </SwitchButton>
+            <SwitchButton active={view === "orders"} onClick={() => showView("orders")}>
+              Your orders
+              {activeOrders > 0 && (
+                <span className="grid h-5 min-w-5 place-items-center rounded-full bg-(--brand) px-1.5 text-xs font-bold text-(--brand-fg) tabular-nums">
+                  {activeOrders}
+                  <span className="sr-only"> in progress</span>
+                </span>
+              )}
+            </SwitchButton>
+          </nav>
         </div>
-        <div hidden={view !== "orders"}>
-          <OrdersView
-            data={orders.data}
-            failed={orders.failed}
-            now={orders.now}
-            currency={currency}
-            tableLabel={table.label}
-            brand={brand}
-            onRetry={() => void orders.refresh()}
-            onOrderMore={() => switchTab("menu")}
-            onCancel={cancelOrder}
-          />
-        </div>
-        {live.chat_enabled && (
-          <div hidden={view !== "chat"}>
-            <ChatView
-              messages={service.messages}
-              failed={service.failed}
-              restaurantName={restaurant.name}
-              tableLabel={table.label}
+
+        <main className="flex-1" style={{ paddingBottom: dockHeight + chatSpace }}>
+          <div hidden={view !== "menu"}>
+            <MenuView
+              categories={menu.categories}
+              currency={currency}
+              cart={cart}
+              visible={view === "menu"}
+              stickyTop={switchHeight}
             />
           </div>
-        )}
-      </main>
-
-      {/* Fixed bottom stack. It moves up with the iOS keyboard (keyboard inset). */}
-      <div ref={stack} className="fixed inset-x-0 bottom-0 z-30 mx-auto max-w-md" style={{ bottom: keyboard }}>
-        {openRequests.length > 0 && (
-          <ul className="space-y-1.5 px-3 pb-2" aria-label="Your requests">
-            {openRequests.map((type) => (
-              <li
-                key={type}
-                role="status"
-                className="animate-in fade-in slide-in-from-bottom-2 flex items-center gap-2.5 rounded-xl bg-(--diner-ink) px-3.5 py-2.5 text-sm font-medium text-white shadow-lg shadow-black/20 duration-200"
-              >
-                <span className="relative grid size-6 shrink-0 place-items-center [&_svg]:size-4">
-                  <span className="absolute inset-0 animate-ping rounded-full bg-white/20" aria-hidden />
-                  {REQUESTS[type].icon}
-                </span>
-                {REQUESTS[type].open}
-              </li>
-            ))}
-          </ul>
-        )}
-
-        {showCartBar && (
-          <div className="animate-in fade-in slide-in-from-bottom-3 px-3 pb-2 duration-200">
-            <button
-              type="button"
-              onClick={() => {
-                setPlaceError(null);
-                setCartOpen(true);
-              }}
-              className="flex h-14 w-full items-center gap-3 rounded-2xl bg-(--brand) pr-4 pl-3 text-(--brand-fg) shadow-xl shadow-black/20 transition active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--brand)"
-            >
-              <span className="grid h-9 min-w-9 place-items-center rounded-xl bg-white/20 px-2 font-semibold tabular-nums">
-                {cart.count}
-              </span>
-              <span className="flex-1 text-left font-semibold">View cart</span>
-              <span className="font-display text-lg font-semibold tabular-nums">{formatPrice(currency, cart.total)}</span>
-            </button>
+          <div hidden={view !== "orders"}>
+            <OrdersView
+              data={orders.data}
+              failed={orders.failed}
+              now={orders.now}
+              currency={currency}
+              tableLabel={table.label}
+              onRetry={() => void orders.refresh()}
+              onOrderMore={() => showView("menu")}
+              onCancel={cancelOrder}
+            />
           </div>
+        </main>
+
+        {chatEnabled && !chatVisible && (
+          <ChatButton unread={service.unread} bottom={dockHeight + chatGap} onOpen={openChat} />
         )}
 
-        {view === "chat" && <ChatComposer text={chatDraft} setText={setChatDraft} onSend={service.send} />}
+        <ServiceDock
+          ref={dockRef}
+          cart={
+            showCart
+              ? {
+                  count: cart.count,
+                  total: cart.total,
+                  currency,
+                  onOpen: () => {
+                    setPlaceError(null);
+                    setCartOpen(true);
+                  },
+                }
+              : null
+          }
+          actions={actions}
+          open={{ waiter: requests.waiter !== null, bill: requests.bill !== null }}
+          busy={service.requesting}
+          onAction={onAction}
+        />
 
-        <nav
-          aria-label="Sections"
-          style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
-          className="grid border-t border-(--diner-rule) bg-(--diner-card)/95 pb-[env(safe-area-inset-bottom)] backdrop-blur"
-        >
-          <TabButton active={view === "menu"} onClick={() => switchTab("menu")} icon={<UtensilsCrossed className="size-5" aria-hidden />}>
-            Menu
-          </TabButton>
-          <TabButton active={view === "orders"} onClick={() => switchTab("orders")} icon={<ReceiptText className="size-5" aria-hidden />}>
-            Orders
-            {activeOrders > 0 && <TabBadge label="active">{activeOrders}</TabBadge>}
-          </TabButton>
-          {live.chat_enabled && (
-            <TabButton active={view === "chat"} onClick={() => switchTab("chat")} icon={<MessageCircle className="size-5" aria-hidden />}>
-              Chat
-              {service.unread > 0 && (
-                <TabBadge label="unread" alert>
-                  {service.unread}
-                </TabBadge>
-              )}
-            </TabButton>
-          )}
-          {actions.map((type, i) => {
-            const open = service.requests[type] !== null;
-            const busy = service.requesting === type;
-            return (
-              <button
-                key={type}
-                type="button"
-                onClick={() => void requestService(type)}
-                disabled={busy}
-                aria-label={open ? REQUESTS[type].open : REQUESTS[type].ask}
-                className={cn(
-                  "group relative flex h-16 flex-col items-center justify-center gap-1 text-xs font-semibold focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-(--brand)",
-                  i === 0 && "border-l border-(--diner-rule)",
-                )}
-              >
-                <span
-                  className={cn(
-                    "relative grid h-8 w-11 place-items-center rounded-full transition group-active:scale-95",
-                    open ? "bg-(--brand) text-(--brand-fg)" : "bg-(--brand-soft) text-(--brand)",
-                    busy && "animate-pulse",
-                  )}
-                >
-                  {REQUESTS[type].icon}
-                  {open && (
-                    <span className="absolute -top-1 -right-1 grid size-4 place-items-center rounded-full bg-(--diner-card) text-(--brand) ring-2 ring-(--diner-card)">
-                      <Check className="size-3" strokeWidth={3} aria-hidden />
-                    </span>
-                  )}
-                </span>
-                <span className={open ? "text-(--brand)" : "text-(--diner-ink)"}>{REQUESTS[type].label}</span>
-              </button>
-            );
-          })}
-        </nav>
+        {notice && <Notice key={notice.id} title={notice.title} detail={notice.detail} onDone={dismissNotice} />}
+
+        {chatVisible && (
+          <ChatPanel
+            messages={service.messages}
+            failed={service.failed}
+            restaurantName={restaurant.name}
+            tableLabel={table.label}
+            keyboard={keyboard}
+            draft={chatDraft}
+            setDraft={setChatDraft}
+            onSend={service.send}
+            onClose={closeChat}
+          />
+        )}
+
+        <CartSheet
+          open={cartOpen}
+          onOpenChange={setCartOpen}
+          cart={cart}
+          currency={currency}
+          tableLabel={table.label}
+          notesEnabled={settings.order_notes_enabled}
+          placing={placing}
+          error={placeError}
+          onPlaceOrder={placeOrder}
+        />
+
+        {live.request_bill_enabled && (
+          <BillSheet
+            open={billOpen}
+            onOpenChange={setBillOpen}
+            total={billTotal}
+            currency={currency}
+            tableLabel={table.label}
+            paymentNote={live.payment_note}
+            sending={service.requesting === "bill"}
+            error={billError}
+            onConfirm={() => void confirmBill()}
+          />
+        )}
       </div>
-
-      <CartSheet
-        open={cartOpen}
-        onOpenChange={setCartOpen}
-        cart={cart}
-        currency={currency}
-        tableLabel={table.label}
-        notesEnabled={settings.order_notes_enabled}
-        placing={placing}
-        error={placeError}
-        onPlaceOrder={placeOrder}
-        brand={brand}
-      />
-    </div>
+    </BrandProvider>
   );
 }
 
-function TabButton({
+function SwitchButton({
   active,
   onClick,
-  icon,
   children,
 }: {
   active: boolean;
   onClick: () => void;
-  icon: ReactNode;
-  children: ReactNode;
+  children: React.ReactNode;
 }) {
   return (
     <button
@@ -393,26 +407,14 @@ function TabButton({
       onClick={onClick}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "relative flex h-16 flex-col items-center justify-center gap-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-(--brand)",
-        active ? "text-(--brand)" : "text-(--diner-muted)",
+        "flex h-10 items-center justify-center gap-2 rounded-full text-[0.9375rem] font-semibold transition-[background-color,color,box-shadow] duration-200",
+        FOCUS_RING,
+        active
+          ? "bg-(--diner-card) text-(--diner-ink) shadow-[0_2px_8px_-3px_rgb(0_0_0/0.25)]"
+          : "text-(--diner-muted)",
       )}
     >
-      {icon}
       {children}
     </button>
-  );
-}
-
-function TabBadge({ children, label, alert = false }: { children: ReactNode; label: string; alert?: boolean }) {
-  return (
-    <span
-      className={cn(
-        "absolute top-1.5 left-[calc(50%+0.5rem)] grid h-5 min-w-5 place-items-center rounded-full px-1 text-[0.6875rem] font-bold tabular-nums",
-        alert ? "bg-red-600 text-white" : "bg-(--brand) text-(--brand-fg)",
-      )}
-    >
-      {children}
-      <span className="sr-only"> {label}</span>
-    </span>
   );
 }
