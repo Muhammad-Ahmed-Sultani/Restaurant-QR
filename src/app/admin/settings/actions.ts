@@ -4,10 +4,10 @@ import { revalidatePath } from "next/cache";
 import { fail, type ActionResult } from "@/lib/action-result";
 import { getOwnerForAction, SESSION_ERROR } from "@/lib/admin-context";
 import { collectFieldErrors, saveSettingsSchema } from "@/lib/admin-schemas";
-import { getPublicEnv } from "@/lib/env";
 import { parseSettings } from "@/lib/settings";
-import { isOwnImageUrl, MENU_IMAGES_BUCKET, storagePathFromUrl } from "@/lib/storage";
 
+// Name, currency symbol and switches. Logo, colours and fonts are not owner
+// settings: they come from the restaurant's brand folder (src/brands).
 export async function saveSettings(input: unknown): Promise<ActionResult> {
   const owner = await getOwnerForAction();
   if (!owner) return fail(SESSION_ERROR);
@@ -19,16 +19,9 @@ export async function saveSettings(input: unknown): Promise<ActionResult> {
   }
   const { branding, settings } = parsed.data;
 
-  const supabaseUrl = getPublicEnv().NEXT_PUBLIC_SUPABASE_URL;
-  if (branding.logo_url && !isOwnImageUrl(branding.logo_url, supabaseUrl, owner.restaurantId)) {
-    return fail("That logo is not valid. Please upload it again.", {
-      "branding.logo_url": "Please upload the logo again.",
-    });
-  }
-
   const { data: current } = await owner.supabase
     .from("restaurants")
-    .select("logo_url, settings")
+    .select("settings")
     .eq("id", owner.restaurantId)
     .maybeSingle();
   if (!current) return fail("We could not load your restaurant. Please refresh the page.");
@@ -42,19 +35,11 @@ export async function saveSettings(input: unknown): Promise<ActionResult> {
     .from("restaurants")
     .update({
       name: branding.name,
-      logo_url: branding.logo_url,
-      primary_color: branding.primary_color,
       currency_symbol: branding.currency_symbol,
       settings: fullSettings,
     })
     .eq("id", owner.restaurantId);
   if (error) return fail("We could not save your settings. Please try again.");
-
-  // Delete the previous logo file when it was replaced or removed.
-  if (current.logo_url && current.logo_url !== branding.logo_url) {
-    const path = storagePathFromUrl(current.logo_url, supabaseUrl, owner.restaurantId);
-    if (path) await owner.supabase.storage.from(MENU_IMAGES_BUCKET).remove([path]);
-  }
 
   revalidatePath("/admin", "layout");
   return { ok: true };

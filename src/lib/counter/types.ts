@@ -26,8 +26,8 @@ export type CounterVisit = { id: string; table_id: string; table_label: string; 
 export type CounterRestaurant = {
   id: string;
   name: string;
-  logo_url: string | null;
-  primary_color: string | null;
+  /** Selects the brand folder (src/brands). */
+  slug: string;
   currency_symbol: string;
 };
 

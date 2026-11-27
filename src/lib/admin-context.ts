@@ -10,7 +10,7 @@ export const getAdminContext = cache(async () => {
   const supabase = await createClient();
   const { data: restaurant, error } = await supabase
     .from("restaurants")
-    .select("id, name, logo_url, primary_color, currency_symbol, settings")
+    .select("id, name, slug, currency_symbol, settings")
     .eq("id", staff.restaurant.id)
     .single();
   if (error || !restaurant) throw new Error("Could not load the restaurant.");

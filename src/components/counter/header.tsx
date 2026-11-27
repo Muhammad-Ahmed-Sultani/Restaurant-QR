@@ -5,6 +5,7 @@ import { LayoutDashboard, LogOut, Sun, Volume2, VolumeX } from "lucide-react";
 import { logout } from "@/app/login/actions";
 import { BrandMark } from "@/components/admin/brand-mark";
 import { Button } from "@/components/ui/button";
+import type { BrandView } from "@/brands/types";
 import type { CounterRestaurant } from "@/lib/counter/types";
 import type { StaffRole } from "@/lib/staff-roles";
 import { cn } from "@/lib/utils";
@@ -27,6 +28,7 @@ export function linkState(online: boolean, connection: Connection, fetchFailed: 
 
 export function CounterHeader({
   restaurant,
+  logo,
   staff,
   link,
   muted,
@@ -34,6 +36,7 @@ export function CounterHeader({
   awake,
 }: {
   restaurant: CounterRestaurant;
+  logo: BrandView["logo"];
   staff: { name: string; role: StaffRole };
   link: LinkState;
   muted: boolean;
@@ -43,7 +46,7 @@ export function CounterHeader({
   return (
     <header className="flex items-center gap-3 border-b border-(--rail-deep) bg-(--ticket) px-4 py-3 sm:gap-4 sm:px-5">
       <div className="flex min-w-0 items-center gap-3">
-        <BrandMark name={restaurant.name} logoUrl={restaurant.logo_url} className="size-11" />
+        <BrandMark name={restaurant.name} logo={logo} className="size-11" />
         <div className="min-w-0">
           <p className="truncate text-lg font-semibold leading-tight">{restaurant.name}</p>
           <p className="text-sm text-(--ink-soft)">Counter</p>

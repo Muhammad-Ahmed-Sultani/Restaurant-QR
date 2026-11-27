@@ -5,8 +5,6 @@ import type { RequestType, Sender } from "@/lib/service-board";
 
 export type PublicRestaurant = {
   name: string;
-  logo_url: string | null;
-  primary_color: string | null;
   currency_symbol: string;
 };
 

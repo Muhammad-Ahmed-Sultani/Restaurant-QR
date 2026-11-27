@@ -24,8 +24,8 @@ export type TableContext = {
   restaurant: {
     id: string;
     name: string;
-    logo_url: string | null;
-    primary_color: string | null;
+    /** Selects the brand folder (src/brands). */
+    slug: string;
     currency_symbol: string;
   };
   settings: RestaurantSettings;
@@ -41,7 +41,7 @@ export async function resolveTable(token: string): Promise<TableContext | null> 
   const { data, error } = await admin
     .from("tables")
     .select(
-      "id, label, is_active, restaurant:restaurants!inner(id, name, logo_url, primary_color, currency_symbol, settings)",
+      "id, label, is_active, restaurant:restaurants!inner(id, name, slug, currency_symbol, settings)",
     )
     .eq("qr_token", token)
     .maybeSingle();
@@ -96,9 +96,9 @@ export async function getMenu(ctx: TableContext): Promise<MenuResponse> {
     byCategory.get(category_id)?.items.push({ ...item, price: Number(price) });
   }
 
-  const { name, logo_url, primary_color, currency_symbol } = ctx.restaurant;
+  const { name, currency_symbol } = ctx.restaurant;
   return {
-    restaurant: { name, logo_url, primary_color, currency_symbol },
+    restaurant: { name, currency_symbol },
     settings: publicSettings(ctx.settings),
     table: { label: ctx.table.label },
     categories: [...byCategory.values()].filter((c) => c.items.length > 0),

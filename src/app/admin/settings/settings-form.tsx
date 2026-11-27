@@ -1,8 +1,7 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Loader2, Plus, X } from "lucide-react";
-import { ImageField } from "@/components/admin/image-field";
 import { useAction } from "@/components/admin/use-action";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,16 +9,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { isHexColor } from "@/lib/color";
-import { discardUploads } from "@/lib/image-upload";
 import { formatHour } from "@/lib/insights";
 import type { RestaurantSettings } from "@/lib/settings";
 import { saveSettings } from "./actions";
 
 type Initial = {
   name: string;
-  logo_url: string | null;
-  primary_color: string;
   currency_symbol: string;
   settings: RestaurantSettings;
 };
@@ -49,21 +44,16 @@ const SELECT_CLASS =
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
 
 export function SettingsForm({
-  restaurantId,
   initial,
   timeZones,
 }: {
-  restaurantId: string;
   initial: Initial;
   /** Every IANA zone name, listed on the server so the options match after hydration. */
   timeZones: string[];
 }) {
   const { pending, run } = useAction();
-  const uploaded = useRef<string[]>([]);
 
   const [name, setName] = useState(initial.name);
-  const [logoUrl, setLogoUrl] = useState(initial.logo_url);
-  const [color, setColor] = useState(initial.primary_color);
   const [currency, setCurrency] = useState(initial.currency_symbol);
   const [flags, setFlags] = useState<Record<SwitchKey, boolean>>({
     chat_enabled: initial.settings.chat_enabled,
@@ -87,7 +77,7 @@ export function SettingsForm({
     run(
       () =>
         saveSettings({
-          branding: { name, logo_url: logoUrl, primary_color: color, currency_symbol: currency },
+          branding: { name, currency_symbol: currency },
           settings: {
             ...flags,
             wait_time_presets: presets.map((value) => (value.trim() === "" ? Number.NaN : Number(value))),
@@ -102,16 +92,7 @@ export function SettingsForm({
       {
         success: "Settings saved",
         onDone: (result) => {
-          if (result.ok) {
-            // Uploaded logos that are no longer the saved one are orphans.
-            void discardUploads(
-              uploaded.current.filter((url) => url !== logoUrl),
-              restaurantId,
-            );
-            uploaded.current = [];
-          } else {
-            setErrors(result.fieldErrors ?? {});
-          }
+          if (!result.ok) setErrors(result.fieldErrors ?? {});
         },
       },
     );
@@ -123,8 +104,8 @@ export function SettingsForm({
     <form onSubmit={submit} className="space-y-6" noValidate>
       <Card>
         <CardHeader>
-          <CardTitle>Branding</CardTitle>
-          <CardDescription>Your name, logo and colour appear in the admin panel, on QR cards and for customers.</CardDescription>
+          <CardTitle>Restaurant</CardTitle>
+          <CardDescription>Your name and currency symbol appear for customers, at the counter and on QR cards. Your logo and colours are set up by our team.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
           <div className="space-y-2">
@@ -141,46 +122,7 @@ export function SettingsForm({
             <FieldError id="restaurant-name-error" message={errors["branding.name"]} />
           </div>
 
-          <div className="space-y-2">
-            <p className="text-sm font-medium">Logo</p>
-            <ImageField
-              restaurantId={restaurantId}
-              value={logoUrl}
-              onChange={setLogoUrl}
-              onUploaded={(url) => uploaded.current.push(url)}
-              maxWidth={600}
-              label="Logo image"
-              noun="logo"
-              alt={`${name} logo`}
-            />
-            <FieldError message={errors["branding.logo_url"]} />
-          </div>
-
           <div className="grid gap-5 sm:grid-cols-2">
-            <div className="space-y-2">
-              <Label htmlFor="primary-color-text">Primary colour</Label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="color"
-                  aria-label="Pick primary colour"
-                  value={isHexColor(color) ? color : "#171717"}
-                  onChange={(event) => setColor(event.target.value)}
-                  className="h-11 w-14 shrink-0 cursor-pointer rounded-lg border border-input bg-background p-1"
-                />
-                <Input
-                  id="primary-color-text"
-                  value={color}
-                  onChange={(event) => setColor(event.target.value)}
-                  maxLength={7}
-                  spellCheck={false}
-                  className="h-11 font-mono"
-                  aria-invalid={errors["branding.primary_color"] ? true : undefined}
-                  aria-describedby={errors["branding.primary_color"] ? "primary-color-error" : undefined}
-                />
-              </div>
-              <FieldError id="primary-color-error" message={errors["branding.primary_color"]} />
-            </div>
-
             <div className="space-y-2">
               <Label htmlFor="currency-symbol">Currency symbol</Label>
               <Input

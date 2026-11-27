@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { QrCode as QrIcon } from "lucide-react";
+import { brandView } from "@/brands";
 import { BrandMark } from "@/components/admin/brand-mark";
 import { EmptyState, PageHeader } from "@/components/admin/page-header";
 import { QrCode } from "@/components/admin/qr-code";
@@ -17,6 +18,7 @@ export default async function AdminPrintQrPage() {
     .select("id, label, qr_token")
     .eq("is_active", true);
   if (error) throw new Error("Could not load the tables.");
+  const { logo } = brandView(restaurant.slug);
   const tables = [...data].sort((a, b) => compareLabels(a.label, b.label));
 
   const sheets: (typeof tables)[] = [];
@@ -64,9 +66,7 @@ export default async function AdminPrintQrPage() {
                       className="flex flex-col items-center justify-between overflow-hidden rounded-[4mm] border-[0.4mm] border-black/70 px-[5mm] py-[5mm] text-center break-inside-avoid"
                     >
                       <div className="flex items-center gap-[3mm]">
-                        {restaurant.logo_url && (
-                          <BrandMark name={restaurant.name} logoUrl={restaurant.logo_url} className="size-[11mm] rounded-[2mm]" />
-                        )}
+                        {logo && <BrandMark name={restaurant.name} logo={logo} className="size-[11mm] rounded-[2mm]" />}
                         <p className="max-w-[60mm] truncate text-[5mm] font-semibold leading-tight">{restaurant.name}</p>
                       </div>
                       <p className="text-[11mm] font-bold leading-none">Table {table.label}</p>

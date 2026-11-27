@@ -1,14 +1,15 @@
 import Image from "next/image";
+import type { BrandView } from "@/brands/types";
 import { cn } from "@/lib/utils";
 
-// Restaurant logo, or the first letter of its name on the brand colour.
+// Restaurant logo from its brand folder, or the first letter of its name on the brand colour.
 export function BrandMark({
   name,
-  logoUrl,
+  logo,
   className,
 }: {
   name: string;
-  logoUrl: string | null;
+  logo: BrandView["logo"];
   className?: string;
 }) {
   return (
@@ -18,8 +19,8 @@ export function BrandMark({
         className,
       )}
     >
-      {logoUrl ? (
-        <Image src={logoUrl} alt={`${name} logo`} fill sizes="64px" className="bg-white object-contain p-0.5" />
+      {logo ? (
+        <Image src={logo.src} alt={`${name} logo`} fill sizes="64px" className="bg-white object-contain" />
       ) : (
         <span aria-hidden>{name.trim().charAt(0).toUpperCase() || "R"}</span>
       )}

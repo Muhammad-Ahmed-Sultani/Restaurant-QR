@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { HEX_COLOR } from "@/lib/color";
 import { canonicalTimeZone, isValidTimeZone } from "@/lib/insights";
 import { settingsSchema } from "@/lib/settings";
 
@@ -79,8 +78,6 @@ export const settingsFormSchema = settingsSchema.extend({
 export const saveSettingsSchema = z.object({
   branding: z.object({
     name: z.string().trim().min(1, "Enter the restaurant name.").max(80, "Keep the name under 80 characters."),
-    logo_url: z.string().max(1000).nullable(),
-    primary_color: z.string().regex(HEX_COLOR, "Use a colour like #1a73e8."),
     currency_symbol: z
       .string()
       .trim()

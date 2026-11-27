@@ -4,8 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Armchair, BellRing, ChefHat, Inbox, MessagesSquare } from "lucide-react";
 import { toast } from "sonner";
 import { accept, bump, cancel, closeTable, readThread, reject, reply, seenRequest, serve } from "@/app/counter/actions";
-import { DEFAULT_BRAND } from "@/components/customer/brand";
-import { isHexColor, readableForeground } from "@/lib/color";
+import type { BrandView } from "@/brands/types";
 import {
   detectCustomerCancels,
   detectNewPending,
@@ -62,7 +61,16 @@ function usePageVisible(): boolean {
   );
 }
 
-export function CounterApp({ initial, staff }: { initial: CounterState; staff: { name: string; role: StaffRole } }) {
+export function CounterApp({
+  initial,
+  staff,
+  brand,
+}: {
+  initial: CounterState;
+  staff: { name: string; role: StaffRole };
+  /** Logo and colours from the restaurant's brand folder (src/brands). */
+  brand: BrandView;
+}) {
   const shift = useShift();
   const [freshIds, setFreshIds] = useState<ReadonlySet<string>>(new Set());
   const [freshRequests, setFreshRequests] = useState<ReadonlySet<string>>(new Set());
@@ -223,11 +231,8 @@ export function CounterApp({ initial, staff }: { initial: CounterState; staff: {
     );
   }
 
-  // Restaurant colour, or the same default as the customer app.
-  const color = data.restaurant.primary_color && isHexColor(data.restaurant.primary_color)
-    ? data.restaurant.primary_color
-    : DEFAULT_BRAND;
-  const brandStyle = { "--primary": color, "--primary-foreground": readableForeground(color), "--ring": color } as CSSProperties;
+  // Brand colour on buttons and focus rings (src/brands).
+  const brandStyle = brand.staffVars as CSSProperties;
 
   const tabs: { id: string; title: string; count: number; hot?: boolean; active: boolean; onClick: () => void }[] = [
     { id: "new", title: "New orders", count: pending.length, hot: true, active: pane === "new", onClick: () => setPane("new") },
@@ -272,6 +277,7 @@ export function CounterApp({ initial, staff }: { initial: CounterState; staff: {
       <div className="sticky top-0 z-30">
         <CounterHeader
           restaurant={data.restaurant}
+          logo={brand.logo}
           staff={staff}
           link={link}
           muted={shift.muted}

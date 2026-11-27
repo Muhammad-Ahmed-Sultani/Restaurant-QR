@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { brandView } from "@/brands";
 import { CounterApp } from "@/components/counter/counter-app";
 import { requireStaff } from "@/lib/auth";
 import { loadCounterState } from "@/lib/counter/operations";
@@ -20,7 +21,13 @@ async function CounterEntry() {
   const staff = await requireStaff(["owner", "counter"]);
   const supabase = await createClient();
   const state = await loadCounterState(supabase, staff.restaurant.id, new Date());
-  return <CounterApp initial={state} staff={{ name: staff.displayName, role: staff.role }} />;
+  return (
+    <CounterApp
+      initial={state}
+      staff={{ name: staff.displayName, role: staff.role }}
+      brand={brandView(state.restaurant.slug)}
+    />
+  );
 }
 
 function CounterSkeleton() {

@@ -97,7 +97,7 @@ export async function loadCounterState(client: Client, restaurantId: string, now
   const [restaurant, visits] = await Promise.all([
     client
       .from("restaurants")
-      .select("id, name, logo_url, primary_color, currency_symbol, settings")
+      .select("id, name, slug, currency_symbol, settings")
       .eq("id", restaurantId)
       .single(),
     client
