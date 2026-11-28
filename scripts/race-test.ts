@@ -630,12 +630,20 @@ async function main() {
         `${oks.length} closed, ${conflicts.length} conflicts, order ${freshRow.status}`,
       );
       const afterClose = await getOrders();
-      const visitBill = (await fetch(`${BASE}/api/t/${table.qr_token}/bill?visit=${visitId}`).then((r) => r.json())) as {
+      const visitEnd = (await fetch(`${BASE}/api/t/${table.qr_token}/bill?visit=${visitId}`).then((r) => r.json())) as {
+        found: boolean;
+        closed: boolean;
+        served: boolean;
         bill: { token: string } | null;
       };
       record(
-        afterClose.visit_id === null && afterClose.bill === null && visitBill.bill?.token === token,
-        "after closing: a new phone sees no bill, a phone that remembers the visit still gets it",
+        afterClose.visit_id === null &&
+          afterClose.bill === null &&
+          visitEnd.found &&
+          visitEnd.closed &&
+          visitEnd.served &&
+          visitEnd.bill?.token === token,
+        "after closing: a new phone sees no bill; a phone that remembers the visit learns it closed, with its bill and a served order (SRS 8.1)",
       );
 
       // d) Yes at the same moment as a customer's new order. Either the order is

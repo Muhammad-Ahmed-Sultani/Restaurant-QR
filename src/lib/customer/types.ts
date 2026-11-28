@@ -83,8 +83,9 @@ export type CreateRequestResponse = { request: OpenRequest; created: boolean };
 
 export type ApiError = { error: string; unavailable_ids?: string[] };
 
-// GET /api/t/{token}/bill?visit={id}: the bill of a visit this phone was part of.
-export type VisitBillResponse = { bill: BillRef | null };
+// GET /api/t/{token}/bill?visit={id}: how a visit this phone was part of
+// ended (SRS 8.1). `found` is false for an id that is not a visit of this table.
+export type VisitEndResponse = { found: boolean; closed: boolean; bill: BillRef | null; served: boolean };
 
 // The digital bill page and its JSON (/b/{token}, /api/b/{token}). Only this
 // one bill: no ids, no other orders, no settings beyond what it shows.

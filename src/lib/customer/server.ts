@@ -10,6 +10,7 @@ import type {
   MenuResponse,
   OrdersResponse,
   PublicSettings,
+  VisitEndResponse,
 } from "./types";
 
 // Customer data access. Customers have no login: the QR token is the only key.
@@ -127,19 +128,29 @@ async function getOpenVisit(ctx: TableContext): Promise<VisitBillRow | null> {
   return data;
 }
 
-// C-13: the printed bill of a visit of THIS table (open or closed), for a
-// phone that remembers being part of it (it saw the visit id while the table
-// was open). Another table's visit, or an unknown id, gives null.
-export async function getVisitBill(ctx: TableContext, visitId: string): Promise<BillRef | null> {
+// SRS 8.1: how a visit of THIS table ended, for a phone that remembers being
+// part of it (it saw the visit id while the table was open): closed or not,
+// its printed bill, and whether any order was served. Another table's visit,
+// or an unknown id, gives found: false.
+export async function getVisitEnd(ctx: TableContext, visitId: string): Promise<VisitEndResponse> {
   const { data, error } = await ctx.admin
     .from("visits")
-    .select("id, ref_no, bill_token, bill_printed_at")
+    .select("id, status, ref_no, bill_token, bill_printed_at")
     .eq("id", visitId)
     .eq("restaurant_id", ctx.restaurant.id)
     .eq("table_id", ctx.table.id)
     .maybeSingle();
   if (error) throw new Error("Could not read the visit.");
-  return data ? billRefOf(data) : null;
+  if (!data) return { found: false, closed: false, bill: null, served: false };
+  const { count, error: countError } = await ctx.admin
+    .from("orders")
+    .select("id", { count: "exact", head: true })
+    .eq("restaurant_id", ctx.restaurant.id)
+    .eq("table_id", ctx.table.id)
+    .eq("visit_id", data.id)
+    .eq("status", "served");
+  if (countError) throw new Error("Could not read the orders.");
+  return { found: true, closed: data.status === "closed", bill: billRefOf(data), served: (count ?? 0) > 0 };
 }
 
 const ORDER_COLUMNS =

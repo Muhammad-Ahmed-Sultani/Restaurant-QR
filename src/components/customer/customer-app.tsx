@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { cn } from "cn";
 import type { BrandView } from "@/brands/types";
 import type { ApiError, MenuResponse, PlaceOrderResponse } from "@/lib/customer/types";
+import type { DinerScreen } from "@/lib/diner-visit";
 import type { RequestType } from "@/lib/service-board";
 import { BillSheet } from "./bill-sheet";
 import { BrandProvider, FOCUS_RING, RestaurantLogo } from "./bits";
@@ -16,12 +17,13 @@ import { MenuView } from "./menu-view";
 import { Notice } from "./notice";
 import { OrdersView } from "./orders-view";
 import { REQUEST_TEXT, ServiceDock } from "./service-dock";
+import { ThankYou } from "./thank-you";
 import { useCart } from "./use-cart";
 import { useKeyboardInset } from "./use-keyboard-inset";
 import { useOrders } from "./use-orders";
 import { NETWORK_ERROR, useService } from "./use-service";
+import { useDinerVisit } from "./use-diner-visit";
 import { useTableChannel } from "./use-table-channel";
-import { useVisitBill } from "./use-visit-bill";
 
 type View = "menu" | "orders";
 type NoticeState = { id: number; title: string; detail?: string };
@@ -40,18 +42,23 @@ function useHeight<T extends HTMLElement>(fallback: number) {
   return [ref, height] as const;
 }
 
-// The diner's phone screen (SRS C-01 ... C-12). Layout, top to bottom: the
+// The diner's phone screen (SRS C-01 ... C-14). Layout, top to bottom: the
 // restaurant header, a sticky Menu / Your orders switch, the view, and a fixed
 // dock with the cart bar and the Call waiter / Request bill actions. Chat is a
-// floating button that opens a full-screen panel.
+// floating button that opens a full-screen panel. Once this phone's visit
+// ended with a bill or a served order (SRS 8.1), the whole page is the
+// thank-you instead (with the bill over it until the diner closes it).
 export function CustomerApp({
   token,
   initialMenu,
   brand,
+  initialScreen,
 }: {
   token: string;
   initialMenu: MenuResponse;
   brand: BrandView;
+  /** "thanks" when the address says this tab's visit ended (?visit=done). */
+  initialScreen: DinerScreen;
 }) {
   const [menu, setMenu] = useState(initialMenu);
   const [view, setView] = useState<View>("menu");
@@ -71,8 +78,10 @@ export function CustomerApp({
 
   const cart = useCart(token, menu);
   const orders = useOrders(token);
-  // C-13: the printed bill of this phone's visit.
-  const visitBill = useVisitBill(token, orders.data);
+  // SRS 8.1, C-13, C-14: this phone's part in the visit, its printed bill and
+  // what the page shows once the visit ends.
+  const visit = useDinerVisit({ token, feed: orders.data, initialScreen, onClearCart: cart.clear });
+  const ordering = visit.screen === "order";
   const [digitalOpen, setDigitalOpen] = useState(false);
   const { restaurant, settings, table } = menu;
   // Switches as of the last orders poll (every 5 s), so a switch turned off in
@@ -131,7 +140,7 @@ export function CustomerApp({
   const announce = useCallback((title: string, detail?: string) => setNotice({ id: Date.now(), title, detail }), []);
 
   // Chat (C-10): a panel over the page. The phone's Back button closes it.
-  const chatEnabled = live.chat_enabled;
+  const chatEnabled = live.chat_enabled && ordering;
   const chatVisible = chatOpen && chatEnabled;
   const openChat = useCallback(() => {
     window.history.pushState({ ...window.history.state, dinerChat: true }, "");
@@ -156,16 +165,19 @@ export function CustomerApp({
 
   // C-13: a newly printed bill opens by itself, but never on top of the
   // cart, the chat or the bill request (it waits until they are closed, so
-  // nothing typed is interrupted). It counts as shown once closed.
-  const { fresh: billFresh, markShown: markBillShown } = visitBill;
-  const billAutoOpen = billFresh && !cartOpen && !chatVisible && !billOpen;
+  // nothing typed is interrupted). It counts as shown once closed. After the
+  // table closed with a printed bill it is on screen until the diner closes
+  // it; the thank-you is then all that is left.
+  const { onBillClosed } = visit;
+  const billAutoOpen = visit.billToOpen !== null && !cartOpen && !chatVisible && !billOpen;
+  const digitalVisible = visit.screen === "bill" || (ordering && (digitalOpen || billAutoOpen));
   const openDigitalBill = useCallback(() => setDigitalOpen(true), []);
   const setDigitalBillOpen = useCallback(
     (next: boolean) => {
       setDigitalOpen(next);
-      if (!next) markBillShown();
+      if (!next) onBillClosed();
     },
-    [markBillShown],
+    [onBillClosed],
   );
 
   // C-11. Call waiter: one tap. Request bill: confirm the total first.
@@ -242,6 +254,7 @@ export function CustomerApp({
         }
         return;
       }
+      visit.onOrderPlaced(body.order.id);
       cart.clear();
       orders.addOrder(body.order);
       void orders.refresh();
@@ -255,7 +268,7 @@ export function CustomerApp({
       placingRef.current = false;
       setPlacing(false);
     }
-  }, [cart, orders, reloadMenu, settings.order_notes_enabled, token, announce]);
+  }, [cart, orders, visit, reloadMenu, settings.order_notes_enabled, token, announce]);
 
   const cancelOrder = useCallback(
     async (orderId: string) => {
@@ -285,159 +298,160 @@ export function CustomerApp({
     <BrandProvider brand={brand}>
       <div
         style={brand.vars as CSSProperties}
-        className={cn("diner", brand.fontClassName, "mx-auto flex w-full max-w-md flex-1 flex-col")}
+        className={cn("diner", brand.fontClassName, "mx-auto flex w-full flex-1 flex-col", ordering && "max-w-md")}
       >
-        <header className="flex items-center gap-3.5 px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-4">
-          <RestaurantLogo logo={brand.logo} className="size-14" />
-          <div className="min-w-0 flex-1">
-            <p className="font-display text-[1.625rem] leading-[1.1] font-semibold tracking-tight text-balance">
-              {restaurant.name}
-            </p>
-            <p className="mt-1 text-[0.9375rem] font-medium text-(--brand-ink)">Table {table.label}</p>
-          </div>
-          {visitBill.bill && (
-            <button
-              type="button"
-              onClick={openDigitalBill}
-              className={cn(
-                "flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-(--brand-soft) px-4 text-[0.9375rem] font-semibold text-(--brand-ink) transition active:scale-95",
-                FOCUS_RING,
+        {ordering ? (
+          <>
+            <header className="flex items-center gap-3.5 px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-4">
+              <RestaurantLogo logo={brand.logo} className="size-14" />
+              <div className="min-w-0 flex-1">
+                <p className="font-display text-[1.625rem] leading-[1.1] font-semibold tracking-tight text-balance">
+                  {restaurant.name}
+                </p>
+                <p className="mt-1 text-[0.9375rem] font-medium text-(--brand-ink)">Table {table.label}</p>
+              </div>
+              {visit.bill && (
+                <button
+                  type="button"
+                  onClick={openDigitalBill}
+                  className={cn(
+                    "flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-(--brand-soft) px-4 text-[0.9375rem] font-semibold text-(--brand-ink) transition active:scale-95",
+                    FOCUS_RING,
+                  )}
+                >
+                  <ReceiptText className="size-[1.125rem]" aria-hidden />
+                  Bill
+                  <span className="sr-only"> B-{visit.bill.ref_no}</span>
+                </button>
               )}
+            </header>
+
+            <div
+              ref={switchRef}
+              className="sticky top-0 z-20 bg-(--diner-page)/92 px-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 backdrop-blur-md"
             >
-              <ReceiptText className="size-[1.125rem]" aria-hidden />
-              Bill
-              <span className="sr-only"> B-{visitBill.bill.ref_no}</span>
-            </button>
-          )}
-        </header>
+              <nav aria-label="Sections" className="grid h-12 grid-cols-2 rounded-full bg-(--diner-sunken) p-1">
+                <SwitchButton active={view === "menu"} onClick={() => showView("menu")}>
+                  Menu
+                </SwitchButton>
+                <SwitchButton active={view === "orders"} onClick={() => showView("orders")}>
+                  Your orders
+                  {activeOrders > 0 && (
+                    <span className="grid h-5 min-w-5 place-items-center rounded-full bg-(--brand) px-1.5 text-xs font-bold text-(--brand-fg) tabular-nums">
+                      {activeOrders}
+                      <span className="sr-only"> in progress</span>
+                    </span>
+                  )}
+                </SwitchButton>
+              </nav>
+            </div>
 
-        <div
-          ref={switchRef}
-          className="sticky top-0 z-20 bg-(--diner-page)/92 px-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 backdrop-blur-md"
-        >
-          <nav aria-label="Sections" className="grid h-12 grid-cols-2 rounded-full bg-(--diner-sunken) p-1">
-            <SwitchButton active={view === "menu"} onClick={() => showView("menu")}>
-              Menu
-            </SwitchButton>
-            <SwitchButton active={view === "orders"} onClick={() => showView("orders")}>
-              Your orders
-              {activeOrders > 0 && (
-                <span className="grid h-5 min-w-5 place-items-center rounded-full bg-(--brand) px-1.5 text-xs font-bold text-(--brand-fg) tabular-nums">
-                  {activeOrders}
-                  <span className="sr-only"> in progress</span>
-                </span>
-              )}
-            </SwitchButton>
-          </nav>
-        </div>
+            <main className="flex-1" style={{ paddingBottom: dockHeight + chatSpace }}>
+              <div hidden={view !== "menu"}>
+                <MenuView
+                  categories={menu.categories}
+                  currency={currency}
+                  cart={cart}
+                  visible={view === "menu"}
+                  stickyTop={switchHeight}
+                />
+              </div>
+              <div hidden={view !== "orders"}>
+                {visit.bill && <BillReady refNo={visit.bill.ref_no} onOpen={openDigitalBill} />}
+                <OrdersView
+                  data={visit.checking ? null : orders.data}
+                  failed={orders.failed}
+                  now={orders.now}
+                  currency={currency}
+                  tableLabel={table.label}
+                  onRetry={() => void orders.refresh()}
+                  onOrderMore={() => showView("menu")}
+                  onCancel={cancelOrder}
+                />
+              </div>
+            </main>
 
-        <main className="flex-1" style={{ paddingBottom: dockHeight + chatSpace }}>
-          <div hidden={view !== "menu"}>
-            <MenuView
-              categories={menu.categories}
-              currency={currency}
-              cart={cart}
-              visible={view === "menu"}
-              stickyTop={switchHeight}
+            {chatEnabled && !chatVisible && (
+              <ChatButton unread={service.unread} bottom={dockHeight + chatGap} onOpen={openChat} />
+            )}
+
+            <ServiceDock
+              ref={dockRef}
+              cart={
+                showCart
+                  ? {
+                      count: cart.count,
+                      total: cart.total,
+                      currency,
+                      onOpen: () => {
+                        setPlaceError(null);
+                        setCartOpen(true);
+                      },
+                    }
+                  : null
+              }
+              actions={actions}
+              open={{ waiter: requests.waiter !== null, bill: requests.bill !== null }}
+              busy={service.requesting}
+              onAction={onAction}
             />
-          </div>
-          <div hidden={view !== "orders"}>
-            {visitBill.bill && (
-              <BillReady
-                refNo={visitBill.bill.ref_no}
-                ended={visitBill.ended}
-                onOpen={openDigitalBill}
+
+            {notice && <Notice key={notice.id} title={notice.title} detail={notice.detail} onDone={dismissNotice} />}
+
+            {chatVisible && (
+              <ChatPanel
+                messages={service.messages}
+                failed={service.failed}
+                restaurantName={restaurant.name}
+                tableLabel={table.label}
+                keyboard={keyboard}
+                draft={chatDraft}
+                setDraft={setChatDraft}
+                onSend={service.send}
+                onClose={closeChat}
               />
             )}
-            <OrdersView
-              data={orders.data}
-              failed={orders.failed}
-              now={orders.now}
+
+            <CartSheet
+              open={cartOpen}
+              onOpenChange={setCartOpen}
+              cart={cart}
               currency={currency}
               tableLabel={table.label}
-              onRetry={() => void orders.refresh()}
-              onOrderMore={() => showView("menu")}
-              onCancel={cancelOrder}
+              notesEnabled={settings.order_notes_enabled}
+              placing={placing}
+              error={placeError}
+              onPlaceOrder={placeOrder}
             />
-          </div>
-        </main>
 
-        {chatEnabled && !chatVisible && (
-          <ChatButton unread={service.unread} bottom={dockHeight + chatGap} onOpen={openChat} />
+            {live.request_bill_enabled && (
+              <BillSheet
+                open={billOpen}
+                onOpenChange={setBillOpen}
+                total={billTotal}
+                currency={currency}
+                tableLabel={table.label}
+                paymentNote={live.payment_note}
+                sending={service.requesting === "bill"}
+                error={billError}
+                onConfirm={() => void confirmBill()}
+              />
+            )}
+          </>
+        ) : (
+          <ThankYou name={restaurant.name} logo={brand.logo} />
         )}
 
-        <ServiceDock
-          ref={dockRef}
-          cart={
-            showCart
-              ? {
-                  count: cart.count,
-                  total: cart.total,
-                  currency,
-                  onOpen: () => {
-                    setPlaceError(null);
-                    setCartOpen(true);
-                  },
-                }
-              : null
-          }
-          actions={actions}
-          open={{ waiter: requests.waiter !== null, bill: requests.bill !== null }}
-          busy={service.requesting}
-          onAction={onAction}
-        />
-
-        {notice && <Notice key={notice.id} title={notice.title} detail={notice.detail} onDone={dismissNotice} />}
-
-        {chatVisible && (
-          <ChatPanel
-            messages={service.messages}
-            failed={service.failed}
-            restaurantName={restaurant.name}
-            tableLabel={table.label}
-            keyboard={keyboard}
-            draft={chatDraft}
-            setDraft={setChatDraft}
-            onSend={service.send}
-            onClose={closeChat}
-          />
-        )}
-
-        <DigitalBillSheet open={digitalOpen || billAutoOpen} onOpenChange={setDigitalBillOpen} bill={visitBill.bill} />
-
-        <CartSheet
-          open={cartOpen}
-          onOpenChange={setCartOpen}
-          cart={cart}
-          currency={currency}
-          tableLabel={table.label}
-          notesEnabled={settings.order_notes_enabled}
-          placing={placing}
-          error={placeError}
-          onPlaceOrder={placeOrder}
-        />
-
-        {live.request_bill_enabled && (
-          <BillSheet
-            open={billOpen}
-            onOpenChange={setBillOpen}
-            total={billTotal}
-            currency={currency}
-            tableLabel={table.label}
-            paymentNote={live.payment_note}
-            sending={service.requesting === "bill"}
-            error={billError}
-            onConfirm={() => void confirmBill()}
-          />
-        )}
+        {/* Same place in both screens, so a bill on screen stays put when the table closes. */}
+        <DigitalBillSheet open={digitalVisible} onOpenChange={setDigitalBillOpen} bill={visit.bill} />
       </div>
     </BrandProvider>
   );
 }
 
-// C-13: the printed bill, one tap away at the top of "Your orders". After
-// the table closed, the phone keeps it here.
-function BillReady({ refNo, ended, onOpen }: { refNo: number; ended: boolean; onOpen: () => void }) {
+// C-13: the printed bill, one tap away at the top of "Your orders" while the
+// table is open.
+function BillReady({ refNo, onOpen }: { refNo: number; onOpen: () => void }) {
   return (
     <div className="px-4 pt-5">
       <div className="flex items-center gap-3.5 rounded-3xl bg-(--brand-soft) py-3.5 pr-3.5 pl-4">
@@ -445,7 +459,7 @@ function BillReady({ refNo, ended, onOpen }: { refNo: number; ended: boolean; on
         <div className="min-w-0 flex-1">
           <p className="text-[1rem] leading-tight font-semibold">Your bill B-{refNo}</p>
           <p className="mt-0.5 text-[0.875rem] text-(--diner-muted)">
-            {ended ? "From your last visit. Thank you!" : "Printed by the restaurant."}
+            Printed by the restaurant.
           </p>
         </div>
         <button
