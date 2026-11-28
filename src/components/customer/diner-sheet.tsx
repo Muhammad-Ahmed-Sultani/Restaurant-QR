@@ -8,6 +8,9 @@ import { FOCUS_RING, useBrandScope } from "./bits";
 
 // Bottom sheet for the customer app (cart, bill): title, close button, body,
 // and an optional footer that stays put while the body scrolls.
+// `bare`: the title is for screen readers only and the body neither scrolls
+// nor pads; the content fills the sheet and brings its own close button (the
+// digital bill, which keeps its own parts in view).
 export function DinerSheet({
   open,
   onOpenChange,
@@ -15,6 +18,7 @@ export function DinerSheet({
   description,
   children,
   footer,
+  bare = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -22,10 +26,26 @@ export function DinerSheet({
   description?: string;
   children: ReactNode;
   footer?: ReactNode;
+  bare?: boolean;
 }) {
   const scope = useBrandScope(
-    "mx-auto max-h-[92dvh] max-w-md gap-0 rounded-t-[1.75rem] border-0 bg-(--diner-card) p-0 text-(--diner-ink) shadow-[0_-12px_40px_-12px_rgb(0_0_0/0.25)]",
+    cn(
+      "mx-auto max-w-md gap-0 rounded-t-[1.75rem] border-0 p-0 text-(--diner-ink) shadow-[0_-12px_40px_-12px_rgb(0_0_0/0.25)]",
+      bare ? "max-h-[96dvh] bg-(--diner-page)" : "max-h-[92dvh] bg-(--diner-card)",
+    ),
   );
+  if (bare) {
+    return (
+      <Sheet open={open} onOpenChange={onOpenChange}>
+        <SheetContent side="bottom" showCloseButton={false} style={scope.style} className={scope.className}>
+          <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-black/12" aria-hidden />
+          <SheetTitle className="sr-only">{title}</SheetTitle>
+          {description && <SheetDescription className="sr-only">{description}</SheetDescription>}
+          <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+        </SheetContent>
+      </Sheet>
+    );
+  }
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="bottom" showCloseButton={false} style={scope.style} className={scope.className}>

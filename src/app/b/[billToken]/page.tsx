@@ -27,8 +27,9 @@ async function BillEntry({ params }: { params: Params }) {
   return (
     <main
       style={brand.vars as CSSProperties}
-      className={`${brand.fontClassName} mx-auto w-full max-w-md px-4 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(2.5rem,env(safe-area-inset-bottom))]`}
+      className={`${brand.fontClassName} mx-auto flex h-dvh w-full max-w-md flex-col px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]`}
     >
+      {/* Fills the window; only the item list scrolls (the total, review and social links stay in view). */}
       <DigitalBillView bill={bill} logo={brand.logo} />
     </main>
   );

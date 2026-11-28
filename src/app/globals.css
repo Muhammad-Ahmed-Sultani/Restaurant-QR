@@ -173,6 +173,26 @@
   mask-repeat: no-repeat, repeat-x;
 }
 
+/* Digital bill: the item list is the only part that scrolls. A soft shade
+   shows at the top or bottom edge only while there is more to scroll to. */
+.bill-scroll {
+  background:
+    linear-gradient(var(--diner-card) 30%, transparent) top / 100% 2rem no-repeat local,
+    linear-gradient(transparent, var(--diner-card) 70%) bottom / 100% 2rem no-repeat local,
+    radial-gradient(farthest-side at 50% 0, rgb(0 0 0 / 0.12), transparent) top / 100% 0.75rem no-repeat scroll,
+    radial-gradient(farthest-side at 50% 100%, rgb(0 0 0 / 0.12), transparent) bottom / 100% 0.75rem no-repeat scroll;
+  background-color: var(--diner-card);
+}
+
+/* Thank-you screen (C-14): one quiet entrance, in order. */
+@keyframes thanks-rise {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+.thanks-rise {
+  animation: thanks-rise 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 /* The 5-second confirmation drains its bar while it is on screen. */
 @keyframes diner-drain {
   from { transform: scaleX(1); }
