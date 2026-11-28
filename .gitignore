@@ -31,7 +31,6 @@ yarn-error.log*
 .pnpm-debug.log*
 
 # env files (keep only the example)
-.env*
 !.env.example
 
 # vercel
@@ -42,4 +41,4 @@ yarn-error.log*
 next-env.d.ts
 
 .vercel
-.env*
+config.bat

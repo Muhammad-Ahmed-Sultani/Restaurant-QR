@@ -11,6 +11,7 @@ laptop (the counter) and a phone (the guest). No technical knowledge is needed.
 - [ ] On the laptop, log in as the **owner** and open **Admin → Tables → Print QR sheet**. Print the sheet, or keep it open on a second screen. Cut out one table card (any table that has no guests in the system).
 - [ ] Open **Insights** and check that it shows sales. If it is empty, ask the technical person to run `npm run seed:history` (it adds clearly marked sample sales for pitches).
 - [ ] Install the counter as an app on the laptop: open `/counter` in Chrome or Edge, click **Install** in the address bar. It gets its own window and icon.
+- [ ] If you will print a bill: connect the 80 mm receipt printer and print one test bill (see README, **80 mm receipt printer**). In **Settings**, fill in the address, phone and the Google review link and switch it on, so the digital bill shows the review button.
 
 **30 minutes before**
 
@@ -68,13 +69,21 @@ On the counter, on the order in **In progress**, tap **+ Time** and **+5**.
 > If an order is late, the card turns red and a third, lower sound rings
 > until it is served or more time is added."
 
-**6. Serve, bill, close (30 seconds)**
+**6. Serve, print the bill, close (1 minute)**
 
 Tap **Served**. On the phone tap **Request bill**, confirm. The counter shows the
-bill request with the total; the table's **Close** button becomes the main button.
-Tap **Seen**, then **Close**.
+bill request with the total. Tap **Print** on it: one receipt prints, and the
+phone shows the same bill with a big **Review us on Google** button and the
+restaurant's social links.
 
-> "The table is ready for the next guests. The phone now shows a fresh menu."
+> "The guest gets the bill on paper and on the phone. The QR code on the receipt
+> opens the same bill, and the review button is right there while they are happy."
+
+The counter asks **Close this table?** Tap **Yes**. On the phone, close the bill:
+a full-screen thank-you with the restaurant's logo appears.
+
+> "The guest's phone says thank you and stops there. To order again, they simply
+> scan the table again; the next guests at this table start fresh."
 
 **7. The owner's view (30 seconds)**
 
@@ -96,6 +105,9 @@ the QR cards for your tables."*
 | The menu on the phone takes long to open | The database was asleep. Wait 20 seconds and reload; it is fast after that. |
 | An order from earlier keeps ringing | Accept or reject it, or close its table. |
 | The counter page shows "The counter could not load" | Tap **Try again**. |
+| Print bill says the print window did not open | Allow pop-ups for the site in the browser, then tap **Print bill** again. |
+| The receipt has a blank strip, is cut off or has headers | In the print dialog choose the receipt printer, margins **None**, scale **100%**, headers and footers off (README, **80 mm receipt printer**). |
+| The phone still shows the thank-you | That is by design after a visit. Scan the table QR again to order. |
 
 ## After the meeting
 

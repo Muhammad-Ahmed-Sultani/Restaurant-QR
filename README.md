@@ -62,7 +62,7 @@ Log in as `owner@demo.test` and open `/admin`. The sidebar (a menu button on pho
 | Menu `/admin/menu` | Add, rename, hide, reorder and delete categories; add, edit, reorder and delete items; photo upload; **Out of stock** switch (saves instantly) |
 | Tables `/admin/tables` | Add a table by label, see its QR and customer link (Copy button), activate or deactivate, regenerate the QR token, delete |
 | Print QR `/admin/tables/print` | A4 sheet, 2 x 3 cards per page, one per **active** table. Click Print; choose A4 and turn off headers and footers |
-| Settings `/admin/settings` | Name, currency symbol, every feature switch, wait-time presets, grace minutes, payment note; Insights switch, time zone and the hour the business day starts. Logo and colours are not here: see **Brands** |
+| Settings `/admin/settings` | Name, currency symbol, every feature switch, wait-time presets, grace minutes, payment note; Insights switch, time zone and the hour the business day starts; address and phone for the bill; Google review, Instagram, TikTok, Facebook and website links, each with its own switch (a full `https://` address is required). Logo and colours are not here: see **Brands** |
 
 Notes:
 
@@ -98,6 +98,14 @@ How it works:
 - One Realtime subscription per page (`use-table-channel.ts`) refetches orders, chat and requests on the "refresh" broadcast; each also polls every 5 seconds.
 - Switches: the special-request box only appears if `order_notes_enabled`; Cancel only appears on pending orders if `customer_can_cancel_order`; the chat button only with `chat_enabled`; Call waiter and Request bill only with `call_waiter_enabled` / `request_bill_enabled`. Switch changes reach an open page within 5 seconds. The API enforces all of them (403).
 - Name and currency symbol come from the restaurant row; logo, colours and fonts from its brand folder (see **Brands**). Motion is subtle and switched off when the phone asks for reduced motion.
+
+### After the visit (SRS 8.1, C-13, C-14)
+
+- When the counter prints the bill, the phones at the table show it (`DigitalBillSheet`). The same bill opens from the receipt's QR code at `/b/{bill_token}`. The total, the Google review request and the social buttons always stay in view; only the item list scrolls (from 360×640 up, and on a laptop).
+- When the table closes, a phone that was part of the visit keeps (or opens) the bill if one was printed; closing it shows a full-screen thank-you in the restaurant's brand. With no bill but a served order it goes straight to the thank-you. With nothing served and no bill (only a waiter call, a chat or cancelled orders) the page simply stays usable.
+- Back, refresh and returning to the tab keep the thank-you; only a new scan orders again, with an empty cart. The page keeps its state in the address: a scan opens `/t/{token}`, the page then shows `?visit=on` while in use and `?visit=done` after the visit (the server renders the thank-you for `done`).
+- A new group, or a phone that never saw the visit, never gets the thank-you or the old bill. A phone whose own order already went into a newer visit shows that visit.
+- The rules are one pure function, `src/lib/diner-visit.ts` (tested in `diner-visit.test.ts`); `use-diner-visit.ts` feeds it from the orders feed, `localStorage` (`diner-visit:{token}`; works without storage too) and `GET /api/t/[token]/bill?visit=` (closed, printed bill, served).
 
 ## Brands
 
@@ -161,6 +169,20 @@ How it works:
 - Close table calls `close_visit(visit_id, cancel_order_ids)` (migration `20261125140100_close_visit_confirmed.sql`), which locks the visit and runs in one transaction. It cancels only the orders passed in, refuses with the full current list if any other order is unserved, and marks the visit's open requests seen. `place_order()`, `customer_send_message()` and `customer_request_service()` lock the open visit too (`lock_open_visit()`), so anything arriving during a close goes into a new visit; the trigger `require_open_visit` refuses any other write into a closed visit.
 - Seen, reply and mark-read reject a feature that was switched off (`disabled`). Seen is a conditional UPDATE (`open` to `seen`).
 - Hosting: `vercel.json` pins the server functions to Tokyo (`hnd1`), next to the Supabase database (`ap-northeast-1`). Each button makes two or three database round trips, so the distance between the two matters more than the distance to the restaurant.
+
+## Bills at the counter (K-11, K-12)
+
+- **Print bill** on an open table (or **Print** on a bill request) opens a small print window and prints one receipt: logo, name, address, phone, bill and table number, date and time, items, total, a QR code to the digital bill and the bill number as a Code 128 barcode. If an order is not served yet, a warning lists it first. A double tap or a second screen prints once.
+- After the print dialog closes: **Close this table?** **Yes** closes the table only if it still has exactly the orders on the paper (unserved ones on the bill become served, so Insights matches the paper); otherwise it says what changed and offers **Print again**. **No** changes nothing.
+- **Find bill** (header) or a barcode scan anywhere on the counter screen shows any bill of the restaurant, open or closed, and can print it again.
+- Database: `prepare_bill()`, `close_visit_billed()` and `bill_snapshot()` (migration `20261127140000_bills.sql`), staff only, RLS applies.
+
+### 80 mm receipt printer
+
+1. Install the printer's Windows driver (any 80 mm ESC/POS thermal printer, USB or network). In **Printers & scanners**, open its **Printing preferences** and choose paper **80 mm x Receipt** (or "Roll paper 80 x 297 mm") with the cutter after each page, if offered.
+2. In Chrome or Edge on the counter, tap **Print bill** once. In the print dialog choose the receipt printer, **More settings**: Margins **None**, Scale **Default/100%**, **Headers and footers** off, Background graphics on. The browser remembers these.
+3. Allow pop-ups for the site (address bar icon) the first time, or the print window cannot open.
+4. The receipt is 72 mm wide (the printable width of 80 mm paper) and the page is exactly as tall as the bill, so long bills print in one piece with no blank page. Check one short and one long bill on paper before a pitch: the QR code should open the bill on a phone and a barcode scanner should type `B-123` back into the counter.
 
 ## Insights (`/admin/insights`, owner only)
 
@@ -243,6 +265,8 @@ src/lib/brand-theme.ts      Readable colours derived from a brand colour (+ bran
 src/lib/insights.ts         Business dates, ranges, URL filters, references, bill totals (+ insights.test.ts)
 src/lib/insights-data.ts    Calls the insights_* database functions (server only)
 src/lib/csv.ts              Excel-safe CSV
+src/lib/bill.ts             Bill lines, totals, links (+ bill.test.ts); code128.ts barcode
+src/lib/diner-visit.ts      Bill / thank-you / new-scan rules on the diner's phone (+ diner-visit.test.ts)
 src/lib/tokens.ts           QR token generator
 src/lib/database.types.ts   Generated by npm run db:types (do not edit)
 src/lib/env.ts              Environment variable validation (zod)
@@ -263,3 +287,4 @@ scripts/                    db.ts, seed.ts, seed-history.ts, verify-rls.ts, veri
 | **5. Chat + requests** | C-10, C-11, K-07, K-08 | Chat, waiter and bill requests work both ways, respect switches |
 | **5B. Insights** | A-06, settings `timezone`, `business_day_start_hour`, `insights_enabled`, reference numbers, `npm run seed:history` | Owner sees correct sales by business day, bills and items; numbers match an independent calculation; CSV opens in Excel |
 | **6. Demo polish** | Counter redesign (K-02 … K-09), repeating alarms (9.4), add time +2 / +5 / +10 / Other (9.2), faster counter buttons, installable counter app (manifest + brand icons), empty/error states, `DEMO.md` pitch script and checklist | A 5-minute pitch demo runs without a hitch; the counter stays clear with 15 new orders, 20 in progress, 8 requests and 15 open tables |
+| **7. Bills** | K-11, K-12, C-13, C-14 and SRS 8.1; settings `address`, `phone`, `links` | An 80 mm receipt prints short and long bills whole; its QR and barcode read back the right link and number; the diner sees the bill, then the thank-you, and only a new scan orders again; Insights sales match the printed total |

@@ -1,6 +1,6 @@
 # SRS — QR Table-Ordering System for Restaurants
 
-**Version:** 0.5 (prototype) · **Date:** 2026-11-27 · **Status:** Locked decisions unless the Changelog (section 17) says otherwise.
+**Version:** 0.6 (prototype) · **Date:** 2026-11-28 · **Status:** Locked decisions unless the Changelog (section 17) says otherwise.
 
 > **Read this first, every session.** This file is the single source of truth. Every build session must read it fully before writing code. If the request in a prompt conflicts with this file, stop and ask the user. If a decision changes, update this file and add a line to the Changelog.
 
@@ -32,7 +32,7 @@ A web system for restaurants where each table has a unique QR code. Customers sc
 2. **Customer never logs in or fills a form.** Scan → menu → add to cart → (optional note) → Place Order.
 3. **One shared codebase and one shared database for all restaurants.** Rows are tagged with `restaurant_id`. No code edits per restaurant, only settings, with one exception: each restaurant's **brand** (logo, colours, fonts) is set by us in code, in one folder per restaurant (section 5).
 4. **Feature switches** per restaurant (section 6).
-5. **Order reaches the chef verbally.** The counter person tells the chef. No kitchen screen or printer in the prototype. (A kitchen screen is a possible future switch.)
+5. **Order reaches the chef verbally.** The counter person tells the chef. No kitchen screen or kitchen printer in the prototype. (A kitchen screen is a possible future switch.) The customer's bill can be printed at the counter on an 80 mm receipt printer (K-11).
 6. **No online payment. No tax.** Bill = sum of menu prices. The waiter brings the bill and the customer pays at the table or at the counter (restaurant preference, display only).
 7. **English only.**
 8. **Counter does only 3 taps per order flow:** Accept + set time → Served → Close table. Customer-facing status text changes **automatically from the countdown** (section 9). No "Preparing" button.
@@ -57,6 +57,7 @@ A web system for restaurants where each table has a unique QR code. Customers sc
 | Photo storage | **Supabase Storage**, public-read bucket `menu-images`, folder per restaurant | |
 | QR generation | **`qrcode`** npm package | Generated in the admin panel. |
 | QR printing | Printable HTML page + browser print (`window.print()`), print CSS | No PDF library needed. |
+| Bill printing (K-11) | Browser print from a small print window (`/counter/print`) to an 80 mm thermal receipt printer; page size set to the receipt's own height; bill number as a Code 128 barcode (`src/lib/code128.ts`) and the digital-bill link as a QR code (`qrcode`) | The counter keeps running (alarms, updates) while the print dialog is open. No printer driver code, no PDF library. |
 | Validation | **zod** | All API input and the settings object. |
 | Charts (Insights) | Plain HTML/CSS bars, no chart library | Three simple bar charts do not justify a dependency. |
 | Cart | React state + `localStorage` keyed by `qr_token` | No server cart. |
@@ -97,6 +98,8 @@ Stored as one `settings` JSONB column on `restaurants`, parsed with a zod schema
 | `insights_enabled` | true | Owner's Insights page (A-06). Off: no menu link, the page says it is off, the database functions refuse. |
 | `timezone` | `"Asia/Karachi"` | IANA time zone for business dates and times on the Insights page. Never the server's or browser's zone. |
 | `business_day_start_hour` | 5 | Hour (0-23) the business day starts. An order before it counts on the previous date. |
+| `address`, `phone` | `""` | Printed on the receipt and shown on the digital bill when filled. |
+| `links` | all off, empty | `google_review`, `instagram`, `tiktok`, `facebook`, `website`, each `{ url, enabled }`. A button shows on the digital bill only when its switch is on **and** its link is a full `http(s)://` address. |
 
 Rules: if a switch is off, the UI element is **not rendered** and the matching API route **rejects** the request.
 
@@ -109,7 +112,7 @@ All ids are `uuid` (default `gen_random_uuid()`), all rows have `created_at time
 - **tables**: `id`, `restaurant_id`, `label` (e.g. "T1"), `qr_token` (unique, random), `is_active`. Unique (`restaurant_id`, `label`).
 - **categories**: `id`, `restaurant_id`, `name`, `sort_order`, `is_active`.
 - **menu_items**: `id`, `restaurant_id`, `category_id`, `name`, `description`, `price`, `image_url`, `is_available` (false = "Out of stock", hidden from customers), `sort_order`.
-- **visits** (one customer group's stay at a table = one **bill**): `id`, `restaurant_id`, `table_id`, `status` (`open` | `closed`), `opened_at`, `closed_at`, `ref_no` (bill number, shown as `B-123`), `is_sample`. **Only one open visit per table** (partial unique index).
+- **visits** (one customer group's stay at a table = one **bill**): `id`, `restaurant_id`, `table_id`, `status` (`open` | `closed`), `opened_at`, `closed_at`, `ref_no` (bill number, shown as `B-123`), `is_sample`, `bill_token` (long random key of the digital bill `/b/{token}`, set at the first print, unique), `bill_printed_at` (last print while the table was open). **Only one open visit per table** (partial unique index).
 - **orders**: `id`, `restaurant_id`, `visit_id`, `table_id`, `status` (`pending` | `accepted` | `served` | `rejected` | `cancelled`), `note` (≤ 300 chars), `total`, `accepted_at`, `ready_at`, `served_at`, `cancelled_by` (`customer` | `staff` | null), `ref_no` (order number, shown as `O-456`), `is_sample`.
 - **order_items**: `id`, `restaurant_id`, `order_id`, `menu_item_id`, `name_snapshot`, `price_snapshot`, `quantity`. Snapshots keep old orders correct if the menu changes later.
 - **messages**: `id`, `restaurant_id`, `visit_id`, `sender` (`customer` | `staff`), `body` (≤ 500 chars), `read_by_staff_at`, `read_by_customer_at`.
@@ -127,6 +130,21 @@ All ids are `uuid` (default `gen_random_uuid()`), all rows have `created_at time
 - **Bill** = sum of `total` of all non-cancelled, non-rejected orders in the visit.
 - **Close table** (counter): sets visit `closed`. Any order still `pending` or `accepted` triggers a confirmation dialog listing those orders; if confirmed, **only the listed orders** become `cancelled` (by staff). If another unserved order arrived while the dialog was open, the close is refused and the dialog shows the updated list to confirm again. Closing also marks the visit's open waiter/bill requests as `seen`. Nothing is added to a visit that is being closed or is closed: a late order, message or request starts a new visit. After close, the same QR shows a fresh state with no old orders, chat or requests.
 
+### 8.1 The diner's phone when the visit ends
+
+A phone is **part of** a visit when it showed that visit while the table was open (it scanned or ordered during it). The phone remembers that visit and the orders it placed (browser storage per table QR, kept 12 hours; the page also works when storage is blocked). When the table is closed:
+
+| The closed visit had | The phone that was part of it shows |
+|---|---|
+| a printed bill | the bill stays on screen (or opens, also on a phone that was asleep); closing it shows the thank-you |
+| no printed bill, at least one served order | the thank-you straight away |
+| nothing served and no printed bill (only a waiter call or chat, or only cancelled orders) | the normal page, fully usable |
+
+- **Thank-you (C-14):** full screen, in the brand: logo, restaurant name, warm thanks for the order and the visit, and one small line "To order again, scan the QR code on your table." Nothing else (no menu, orders, cart, waiter, bill or chat). The cart is emptied.
+- Back, refresh and returning to the tab keep the thank-you. **Only a new scan** of the table QR starts normal ordering again, with an empty cart. To tell them apart the page keeps its state in the address: a scan opens `/t/{token}`; the page then shows `/t/{token}?visit=on` while in use and `?visit=done` once the visit ended (the server renders the thank-you for `done`). A web page cannot close the browser tab, and it does not try.
+- A new group, or a phone that was not part of the visit, never sees the thank-you or the old bill. If this phone's own order already went into a newer visit (for example placed while the table was being closed), the phone shows that visit instead.
+- The rules are one pure, unit-tested function (`src/lib/diner-visit.ts`); the server only says how a visit of this table ended (`GET /api/t/{token}/bill?visit={id}`: closed, printed bill, any served order).
+
 ## 9. Order flow and automatic status logic
 
 ### 9.1 Stored statuses
@@ -136,7 +154,7 @@ All ids are `uuid` (default `gen_random_uuid()`), all rows have `created_at time
 1. **Accept** a `pending` order and pick the wait time (preset or custom minutes). Sets `accepted_at = now`, `ready_at = now + minutes`.
 2. **Add time** (optional): **+2**, **+5**, **+10** or **Other** (whole minutes, 1 to 240). New `ready_at` = the later of now and the current `ready_at`, plus the minutes, using server time; so time added to a late order counts from now. Applied only if `ready_at` is still what the screen showed, so a double tap or a second screen adds it once.
 3. **Served**: sets `served_at`.
-4. **Close table** after payment.
+4. **Close table** after payment, or **Print bill** and answer "Close this table?" (K-11).
 5. **Reject** / **Cancel** when needed.
 
 ### 9.3 Customer-facing text is DERIVED, not stored
@@ -186,6 +204,8 @@ IDs are for traceability in prompts and tests.
 - **C-10** Chat (if `chat_enabled`): a floating chat button at the bottom left with an unread badge opens a full-screen chat; closing it (or the phone's Back button) returns the diner to where they were. The button never covers Add buttons, the cart bar, totals or the waiter and bill actions. Send/receive messages with the counter.
 - **C-11** "Call waiter" and "Request bill" (each if enabled): two large labelled buttons in a bar at the bottom of the menu and orders views. Call waiter is one tap; Request bill first shows a sheet with the running total and `payment_note` and a Confirm button, and if there is nothing to pay yet it says so and sends nothing. After a request, a prominent confirmation ("A waiter is on the way" / "Your bill is on the way") disappears by itself after about 5 seconds; the button then shows "Waiter coming" / "Bill coming" until the counter marks it seen. Nothing stays on screen covering the menu, cart or orders. Duplicate open requests are prevented.
 - **C-12** Show running bill total for the visit in the "Your orders" view, plus `payment_note`.
+- **C-13** Digital bill: once the counter prints the bill, the table's phones show it (it opens by itself once per print, never over the cart, chat or bill request), and the receipt's QR code opens it at `/b/{bill_token}` (read-only, never indexed). Restaurant, bill and table number, date and time, items, total, payment note, address and phone, a polite Google review request ("Enjoyed your meal? Please review us on Google. It means a lot to us.") with a button, and one compact row of social buttons; each only when filled and switched on, and the bill looks complete with all, some or none. **The total, the review request and button and every social button stay in view without scrolling** on phones from 360×640 up and on a laptop window, however long the bill: only the item list scrolls. A short bill fits a 390×844 phone with no scrolling at all.
+- **C-14** After the visit: the bill, thank-you and new-scan rules of section 8.1.
 
 ### Counter dashboard (`/counter`) — laptop, staff login
 - **K-01** Login; role must be `counter` or `owner`.
@@ -198,6 +218,8 @@ IDs are for traceability in prompts and tests.
 - **K-08** **Chat inbox**: per-table threads, unread badges, reply box. A new customer message plays one soft sound, different from the alarms.
 - **K-09** Warning bars: offline or reconnecting (auto-reconnect and refetch on return), sound off (with what is waiting), sound blocked by the browser (with a button to turn it on). Empty, loading and error states say what to do.
 - **K-10** Everything updates without page refresh.
+- **K-11** **Print bill** on an open table or a bill request prints one 80 mm receipt: logo, name, address and phone (if set), bill and table number, date and time (restaurant time zone), items, total, a QR code to the digital bill and the bill number as a barcode. Nothing is cut off and there is no blank extra page, however long the bill. If an order is not served yet, a warning lists it first. A double tap or a second screen prints once. After printing: "Close this table?" **Yes** closes only if the table still has exactly the orders on the paper (the bill's unserved orders become served, so sales match the paper); a new, cancelled or rejected order since makes it refuse and say what changed; a table already closed on another screen says so. **No** changes nothing. Printing never closes a table by itself.
+- **K-12** **Find bill**: type the number (`B-123` or `123`) or scan the receipt barcode anywhere on the counter screen to see any bill of this restaurant (open or closed) and print it again. A wrong number says so.
 
 ### Admin panel (`/admin`) — owner only
 - **A-01** Categories: add / edit / reorder / hide.
@@ -220,12 +242,15 @@ IDs are for traceability in prompts and tests.
 
 | Route | Purpose |
 |---|---|
-| `/t/[token]` | Customer app (views: Menu, Your orders; chat opens from a floating button) |
+| `/t/[token]` | Customer app (views: Menu, Your orders; chat opens from a floating button; thank-you after the visit, 8.1). `?visit=on` / `?visit=done` are set by the page itself |
+| `/b/[billToken]` | Digital bill from the receipt QR (C-13), read-only |
+| `/counter/print` | The counter's print window for one receipt (K-11) |
 | `/login` | Staff login |
 | `/counter` | Counter dashboard |
 | `/admin`, `/admin/menu`, `/admin/tables`, `/admin/tables/print`, `/admin/settings` | Admin panel |
 | `/admin/insights`, `/admin/insights/export` | Insights page and its CSV download (owner only, A-06) |
-| `/api/t/[token]/...` | Customer API (menu, orders, cancel, messages, requests). Server-only, token-validated. |
+| `/api/t/[token]/...` | Customer API (menu, orders, cancel, messages, requests, `bill?visit=` how the phone's visit ended). Server-only, token-validated. |
+| `/api/b/[billToken]` | One digital bill as JSON, for the bill on the ordering page |
 
 ## 12. Non-functional requirements (prototype level)
 
@@ -238,7 +263,7 @@ IDs are for traceability in prompts and tests.
 
 ## 13. Out of scope for the prototype
 
-Online payments · tax / service charge · multiple languages · kitchen screen / printer · reports and analytics beyond the Insights page (A-06), such as profit or cost tracking, customer identity, emailed or scheduled reports and AI summaries · Super Admin UI · staff management UI · rate limiting and abuse protection · load testing · custom domains · native apps · AI features · item variants/modifiers · discounts · reservations.
+Online payments · tax / service charge · multiple languages · kitchen screen / kitchen printer · reports and analytics beyond the Insights page (A-06), such as profit or cost tracking, customer identity, emailed or scheduled reports and AI summaries · Super Admin UI · staff management UI · rate limiting and abuse protection · load testing · custom domains · native apps · AI features · item variants/modifiers · discounts · reservations.
 
 *(Design must not block these. Keep code modular so they can be added later.)*
 
@@ -256,6 +281,7 @@ Each phase ends with something runnable. Do not start a phase before the previou
 | **5. Chat + requests** | C-10, C-11, K-07, K-08 | Chat, waiter and bill requests work both ways, respect switches |
 | **5B. Insights** | A-06, settings `timezone`, `business_day_start_hour`, `insights_enabled`, reference numbers, `npm run seed:history` | Owner sees correct sales by business day, bills and items; numbers match an independent calculation; CSV opens in Excel |
 | **6. Demo polish** | Counter redesign (K-02 … K-09), repeating alarms (9.4), add time +2 / +5 / +10 / Other (9.2), faster counter buttons, installable counter app (manifest + brand icons), empty/error states, `DEMO.md` pitch script and checklist | A 5-minute pitch demo runs without a hitch; the counter stays clear with 15 new orders, 20 in progress, 8 requests and 15 open tables |
+| **7. Bills** | K-11, K-12, C-13, C-14 and section 8.1; settings `address`, `phone`, `links` | An 80 mm receipt prints short and long bills whole; its QR and barcode read back the right link and number; the diner sees the bill, then the thank-you, and only a new scan orders again; Insights sales match the printed total |
 
 ## 15. Rules for every build session
 
@@ -284,3 +310,4 @@ Each phase ends with something runnable. Do not start a phase before the previou
 - **0.3 (2026-11-27):** Owner-approved Insights page: new requirement A-06 and phase 5B. Section 6: settings `insights_enabled`, `timezone`, `business_day_start_hour`. Section 7: `ref_no` and `is_sample` on visits and orders, table `reference_counters`, reference-number and sample-data rules. Section 11: `/admin/insights` and `/admin/insights/export`. Section 13: reports and analytics stay out of scope except A-06. Section 4: charts are plain HTML/CSS.
 - **0.4 (2026-11-27):** Approved branding change and customer redesign. Locked decision 3 and sections 5 and 15: each restaurant's logo, colours and fonts come from a brand folder in code (`src/brands/<slug>`, neutral default otherwise); `logo_url` and `primary_color` are unused (no migration). A-05: logo upload and colour removed from Settings. C-10: floating chat button with unread badge instead of a Chat tab. C-11: large Call waiter / Request bill buttons, bill confirmation sheet, 5-second confirmation, "Waiter coming" / "Bill coming" until seen. Section 11: customer views are Menu and Your orders.
 - **0.5 (2026-11-27):** Approved counter redesign and demo polish (phase 6). Section 4: sounds generated by a script and played with Web Audio; server region next to the database. Section 9.2: **+5 min** replaced by **+2 / +5 / +10 / Other** (1 to 240 minutes), counted from the later of now and the current ready time, server time, once per tap. Section 9.4: repeating alarms that follow the state (new order, late order, service; one-off chat sound), turn-taking, card highlights in fixed alarm colours never taken from the brand, muted and blocked-sound warnings. K-02 to K-09 rewritten for the new layout, stable lists, instant button feedback, installable app and warning bars. Phase 6 deliverables updated; the pitch script lives in `DEMO.md`.
+- **0.6 (2026-11-28):** Owner-requested bills (phase 7). Locked decision 5 and section 13: only a *kitchen* printer stays out of scope; the customer bill prints on an 80 mm receipt printer. Section 4: bill printing. Section 6: `address`, `phone`, `links` (Google review and social buttons, each shown only when filled and switched on). Section 7: `visits.bill_token`, `visits.bill_printed_at`. New section 8.1: what the diner's phone shows when the visit ends (bill, then a full-screen thank-you; only a new scan orders again; a usable page when nothing was served or billed; never for a new group). Fixes a stuck page: after Close table the phone fell back to an empty "No orders yet", and where the browser blocks storage a printed bill could not be closed at all. New requirements K-11 (print bill, close after printing), K-12 (find bill), C-13 (digital bill: total, review request and social buttons always in view, only items scroll), C-14 (after the visit). Section 11: `/b/[billToken]`, `/counter/print`, `/api/b/[billToken]`, `/api/t/[token]/bill`.

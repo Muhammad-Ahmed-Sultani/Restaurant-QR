@@ -15,7 +15,8 @@ conflicts with it, stop and ask. Do not copy it here.
   New tables need `restaurant_id`, RLS, policies and explicit GRANTs (nothing is auto-granted).
 - Staff auth: `src/proxy.ts` (Next 16 "proxy") routes pages by role and skips Server Action POSTs, so EVERY
   action checks the session itself (`getCounterStaff`, `getOwnerForAction`). Always `getUser()`, never `getSession()`.
-- Counter alarms: rules only in `src/lib/alarms.ts` (follow the state; tested). Alarm colours are fixed, never the brand.
+- Counter alarms: rules only in `src/lib/alarms.ts`; the diner's bill / thank-you / new-scan rules only in
+  `src/lib/diner-visit.ts` (SRS 8.1). Both tested. Alarm colours are fixed, never the brand.
 - Server functions run in `hnd1` (`vercel.json`), next to the Supabase database (ap-northeast-1).
 - Order and request status changes are conditional UPDATEs on the expected status
   (`src/lib/counter/operations.ts`). Never write unconditional status updates.
@@ -30,8 +31,7 @@ conflicts with it, stop and ask. Do not copy it here.
 
 ## Commands (PowerShell 5.1: chain with `;`, not `&&`)
 - `npm run dev` : start dev server (http://localhost:3000)
-- `npm run lint` : ESLint
-- `npm run typecheck` : `tsc --noEmit`
+- `npm run lint` : ESLint; `npm run typecheck` : `tsc --noEmit`
 - `npm run build` : production build
 - `npm run db:push` : apply new migrations to the hosted project (Management API)
 - `npm run db:types` : regenerate `src/lib/database.types.ts`
